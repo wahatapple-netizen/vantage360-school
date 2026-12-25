@@ -1,6 +1,7 @@
 import { DOMAINS, INDICATORS } from './data.js';
 import { scoreAssessment, METHODOLOGY_VERSION } from './scoring.js';
 import { loadConfig, isConfigured, signInRemote, requestPasswordRecovery, db } from './db.js';
+import { groupUndocumented, buildProposals, validateProposals, applyProposals } from './bulkDoc.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s = '') => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -202,8 +203,9 @@ function renderAssessment(id) {
   <div class="domainnav noprint">${DOMAINS.map((d) => { const inds = INDICATORS.filter((i) => i.domain === d.code); const done = inds.filter((i) => a.entries[i.c]?.level).length; return `<a href="#dom-${d.code}">${esc(d.name)} ${done}/${inds.length}</a>`; }).join('')}
     <button class="ghost" id="nextMissing">التالي غير المقيّم</button><span class="saved" id="saveState"></span></div>
   <section class="card noprint"><h2>النواقص مجمعة</h2>
-    ${(() => { const noLevel = INDICATORS.filter((i) => !a.entries[i.c]?.level); const noEv = INDICATORS.filter((i) => a.entries[i.c]?.level && !(a.entries[i.c].evidence?.trim() && a.entries[i.c].judgment?.trim())); return `<p>غير مقيّم: <strong>${noLevel.length}</strong> · مقيّم بلا دليل/حكم مكتمل: <strong>${noEv.length}</strong></p><p class="muted">الحكم والمبرر والدليل شرط إصدار التقرير النهائي، لا شرط حفظ كل خطوة؛ قيّم بسرعة الآن وأكمل التوثيق لاحقاً.</p><div class="progress"><i style="width:${r.completeness}%"></i></div>`; })()}
+    ${(() => { const noLevel = INDICATORS.filter((i) => !a.entries[i.c]?.level); const noEv = INDICATORS.filter((i) => a.entries[i.c]?.level && !(a.entries[i.c].evidence?.trim() && a.entries[i.c].judgment?.trim())); return `<p>غير مقيّم: <strong>${noLevel.length}</strong> · مقيّم بلا دليل/حكم مكتمل: <strong>${noEv.length}</strong></p><p class="muted">الحكم والمبرر والدليل شرط إصدار التقرير النهائي، لا شرط حفظ كل خطوة؛ قيّم بسرعة الآن وأكمل التوثيق لاحقاً.</p><div class="progress"><i style="width:${r.completeness}%"></i></div>${noEv.length ? '<p><button id="bulkOpen">توثيق النواقص بقوالب</button></p>' : ''}`; })()}
   </section>
+  <div id="bulkBox" class="noprint"></div>
   ${DOMAINS.map((d) => `<section class="card" id="dom-${d.code}"><h2>${esc(d.name)} (${d.weight}%)</h2>
     ${INDICATORS.filter((i) => i.domain === d.code).map((i) => {
       const e = a.entries[i.c] || {};
@@ -262,6 +264,72 @@ function renderAssessment(id) {
   if (nm) nm.onclick = () => {
     const next = INDICATORS.find((i) => !a.entries[i.c]?.level) || INDICATORS.find((i) => !(a.entries[i.c]?.evidence?.trim() && a.entries[i.c]?.judgment?.trim()));
     if (next) document.getElementById('ind-' + next.c)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
+  const bulkBtn = $('#bulkOpen');
+  if (bulkBtn) bulkBtn.onclick = () => {
+    const groups = groupUndocumented(INDICATORS, a.entries);
+    const proposals = Object.fromEntries(buildProposals(INDICATORS, a.entries).map((p) => [p.code, p]));
+    $('#bulkBox').innerHTML = `<section class="card warn"><h2>مراجعة توثيق النواقص بقوالب</h2>
+    <p><strong>تنبيه منهجي:</strong> القالب صياغة مساعدة للحكم لا بديل عن الدليل الحقيقي؛ لا تعتمد نصاً لا يصف ما رأيته فعلاً. لن يُطبق شيء قبل معاينتك وموافقتك الصريحة، ويبقى التقرير محظوراً حتى يكتمل الدليل والحكم لكل مؤشر.</p>
+    <label>قالب دليل عام (اختياري — يعبأ في حقول الدليل الفارغة فقط)</label>
+    <textarea id="bulkGeneralEvidence" placeholder="مثال يحرره المقيم: محاضر ووثائق معتمدة وملاحظة ميدانية اطلعت عليها بتاريخ التقييم"></textarea>
+    <label><input type="checkbox" id="bulkEvidenceConfirm" style="width:auto"> أؤكد أن نص الدليل العام أعلاه يصف الدليل الفعلي الذي اطلعت عليه لهذه المؤشرات</label>
+    <p><button type="button" id="bulkFillEvidence" class="ghost">تعبئة حقول الدليل الفارغة بالقالب العام للمعاينة</button></p>
+    ${groups.map((g) => `<h3>${esc(g.domainName)}</h3>${g.levels.map((b) => `<h4>المستوى ${b.level} (${b.items.length})</h4>
+      ${b.items.map((i) => { const p = proposals[i.c]; return `<div class="ind missing">
+        <label><input type="checkbox" class="bulkInclude" data-c="${i.c}" checked style="width:auto"> <strong>${i.c} — ${esc(i.n)}</strong></label>
+        <label>الحكم ومبرره (قالب قابل للتعديل)</label>
+        <textarea class="bulkJudgment" data-c="${i.c}">${esc(p.judgment)}</textarea>
+        <label>الدليل المختصر</label>
+        <textarea class="bulkEvidence" data-c="${i.c}" placeholder="مرجع الدليل الفعلي أو وصفه باختصار">${esc(p.evidence)}</textarea>
+      </div>`; }).join('')}`).join('')}`).join('')}
+    <p id="bulkPreview" class="muted"></p>
+    <label><input type="checkbox" id="bulkApprove" style="width:auto"> عاينت المقترحات المحددة وأوافق صراحة على تطبيقها</label>
+    <p><button id="bulkApply">تطبيق التوثيق المعتمد</button> <span id="bulkState"></span></p></section>`;
+    $('#bulkBox').scrollIntoView({ behavior: 'smooth' });
+    const collect = () => [...document.querySelectorAll('.bulkInclude:checked')].map((box) => ({
+      code: box.dataset.c,
+      judgment: document.querySelector(`.bulkJudgment[data-c="${box.dataset.c}"]`).value,
+      evidence: document.querySelector(`.bulkEvidence[data-c="${box.dataset.c}"]`).value,
+    }));
+    const preview = () => {
+      const list = collect();
+      const { ready, incomplete } = validateProposals(list, {
+        generalEvidence: $('#bulkGeneralEvidence').value,
+        evidenceConfirmed: $('#bulkEvidenceConfirm').checked,
+      });
+      $('#bulkPreview').textContent = `معاينة: محدد ${list.length} · جاهز للتطبيق ${ready.length} · ناقص دليل أو حكم ${incomplete.length}${incomplete.length ? ' (' + incomplete.slice(0, 8).join('، ') + (incomplete.length > 8 ? '…' : '') + ')' : ''}`;
+      return ready;
+    };
+    $('#bulkBox').addEventListener('input', preview);
+    $('#bulkBox').addEventListener('change', preview);
+    preview();
+    $('#bulkFillEvidence').onclick = () => {
+      const text = $('#bulkGeneralEvidence').value.trim();
+      if (!text) { $('#bulkState').textContent = 'اكتب نص الدليل العام أولاً.'; return; }
+      document.querySelectorAll('.bulkEvidence').forEach((ta) => { if (!ta.value.trim()) ta.value = text; });
+      preview();
+    };
+    $('#bulkApply').onclick = async () => {
+      if (!$('#bulkApprove').checked) { $('#bulkState').textContent = 'يلزم تأكيد المعاينة والموافقة الصريحة أولاً.'; return; }
+      const ready = preview();
+      if (!ready.length) { $('#bulkState').textContent = 'لا مقترحات جاهزة؛ أكمل الدليل والحكم أو أكّد قالب الدليل العام.'; return; }
+      const btn = $('#bulkApply'); btn.disabled = true; $('#bulkState').textContent = 'جارٍ التطبيق والحفظ…';
+      a.entries = applyProposals(a.entries, ready);
+      save(); backupLocal();
+      let dbError = '';
+      if (isConfigured() && user?.token) {
+        for (const p of ready) {
+          const e2 = a.entries[p.code];
+          try {
+            await db.upsertEntry(user.token, { assessment_id: a.id, indicator_code: p.code, level: e2.level ?? null, evidence: p.evidence, judgment: p.judgment, danger_gate: Boolean(e2.dangerGate) });
+          } catch (err) { dbError = err.message; break; }
+        }
+      }
+      audit('توثيق جماعي بقوالب معتمد من المقيم', `${ready.length} مؤشراً في التقييم ${a.id}`);
+      if (dbError) { btn.disabled = false; $('#bulkState').textContent = 'حُفظ محلياً؛ تعذر الحفظ في القاعدة: ' + dbError; return; }
+      renderAssessment(a.id);
+    };
   };
   const reportHtml = () => `<section class="card"><h2>تقرير مستوى التميز — ${esc(school?.name || '')}${r.reportable ? '' : ' (مسودة — غير قابل للإصدار النهائي)'}</h2>
     ${r.reportable ? '' : r.blockers.map((b) => `<p class="warn card">${esc(b)}</p>`).join('')}
