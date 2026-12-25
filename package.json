@@ -1,0 +1,1 @@
+{"name":"vantage360","private":true,"type":"module","scripts":{"test":"node --test tests/*.test.js","build":"node -e \"import('./src/scoring.js').then(()=>console.log('build ok'))\""}}
