@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { INDICATORS } from '../src/data.js';
 import { levelScore, scoreAssessment } from '../src/scoring.js';
 
-const fill = (level, extra = {}) => Object.fromEntries(INDICATORS.map((i) => [i.c, { level, evidence: 'دليل', judgment: 'حكم', ...extra }]));
+const fill = (level, extra = {}) => Object.fromEntries(INDICATORS.map((i) => [i.c, { level, evidence: 'دليل بمرجع وطني موثق', judgment: 'حكم', ...extra }]));
 
 test('160 indicators, 8 domains, 40 standards', () => {
   assert.equal(INDICATORS.length, 160);

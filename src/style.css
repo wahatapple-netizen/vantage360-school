@@ -15,4 +15,4 @@ details{border:1px solid #dde3ec;border-radius:10px;padding:10px 14px;margin-bot
 summary{cursor:pointer;font-weight:700}
 pre{white-space:pre-wrap;font:inherit;background:#f7f9fc;padding:12px;border-radius:8px}
 footer{text-align:center;color:#5a6a82;padding:20px;font-size:13px}
-@media print{header,footer,nav,.noprint{display:none}main{max-width:none}.card{border:0}}
+@media print{header,footer,nav,.noprint,details{display:none}main{max-width:none}.card{border:0;break-inside:avoid}table{font-size:12px}}
