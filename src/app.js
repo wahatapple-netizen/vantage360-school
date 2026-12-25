@@ -143,35 +143,69 @@ function renderAssessment(id) {
     ${r.domainScores.map((d) => `<tr><td>${esc(d.name)}</td><td>${d.weight}%</td><td>${d.count}/${d.total}</td><td>${d.score ?? (d.partialScore !== null ? d.partialScore + ' (جزئي)' : '—')}</td></tr>`).join('')}
   </table></section>
   <div id="reportBox"></div>
-  ${DOMAINS.map((d) => `<section class="card"><h2>${esc(d.name)} (${d.weight}%)</h2>
+  <div class="domainnav noprint">${DOMAINS.map((d) => { const inds = INDICATORS.filter((i) => i.domain === d.code); const done = inds.filter((i) => a.entries[i.c]?.level).length; return `<a href="#dom-${d.code}">${esc(d.name)} ${done}/${inds.length}</a>`; }).join('')}
+    <button class="ghost" id="nextMissing">التالي غير المقيّم</button><span class="saved" id="saveState"></span></div>
+  <section class="card noprint"><h2>النواقص مجمعة</h2>
+    ${(() => { const noLevel = INDICATORS.filter((i) => !a.entries[i.c]?.level); const noEv = INDICATORS.filter((i) => a.entries[i.c]?.level && !(a.entries[i.c].evidence?.trim() && a.entries[i.c].judgment?.trim())); return `<p>غير مقيّم: <strong>${noLevel.length}</strong> · مقيّم بلا دليل/حكم مكتمل: <strong>${noEv.length}</strong></p><p class="muted">الحكم والمبرر والدليل شرط إصدار التقرير النهائي، لا شرط حفظ كل خطوة؛ قيّم بسرعة الآن وأكمل التوثيق لاحقاً.</p><div class="progress"><i style="width:${r.completeness}%"></i></div>`; })()}
+  </section>
+  ${DOMAINS.map((d) => `<section class="card" id="dom-${d.code}"><h2>${esc(d.name)} (${d.weight}%)</h2>
     ${INDICATORS.filter((i) => i.domain === d.code).map((i) => {
       const e = a.entries[i.c] || {};
-      return `<details><summary>${i.c} — ${esc(i.n)} <span class="muted">(${esc(i.t)} · ${esc(i.standardName)})</span> ${e.level ? '· المستوى ' + e.level : ''}</summary>
-      <p class="muted">${esc(i.cardStatus)}</p>
-      <ol>${i.L.map((l) => `<li>${esc(l)}</li>`).join('')}</ol>
-      <label>المستوى (1–6)</label>
-      <select data-f="level" data-c="${i.c}"><option value="">غير مقيّم</option>
-      ${[1,2,3,4,5,6].map((n) => `<option ${e.level === n ? 'selected' : ''}>${n}</option>`).join('')}</select>
-      <label>الدليل (إلزامي)</label><textarea data-f="evidence" data-c="${i.c}">${esc(e.evidence || '')}</textarea>
-      <label>الحكم ومبرره (إلزامي)</label><textarea data-f="judgment" data-c="${i.c}">${esc(e.judgment || '')}</textarea>
+      const incomplete = e.level && !(e.evidence?.trim() && e.judgment?.trim());
+      return `<div class="ind ${incomplete || !e.level ? 'missing' : ''}" id="ind-${i.c}">
+      <strong>${i.c} — ${esc(i.n)}</strong> <span class="muted">(${esc(i.t)} · ${esc(i.standardName)})</span>
+      <div class="lvls" role="group" aria-label="المستوى">${[1,2,3,4,5,6].map((n) => `<button type="button" data-lvl="${n}" data-c="${i.c}" class="${e.level === n ? 'on' : ''}" title="${esc(i.L[n-1])}">${n}</button>`).join('')}
+      <span class="muted">${e.level ? esc(i.L[e.level-1]) : 'اختر المستوى بنقرة واحدة'}</span></div>
+      <details ${incomplete ? '' : ''}><summary>الدليل والحكم ومبرره ${incomplete ? '(ناقص — يلزم قبل إصدار التقرير)' : e.level ? '(مكتمل)' : ''}</summary>
+      <div class="chips">${['شواهد ميدانية ووثائق معتمدة تؤكد هذا المستوى.','ممارسة قائمة جزئياً وتحتاج استكمالاً وتوثيقاً.','لا توجد ممارسة منظمة بعد؛ الحكم مبني على غياب الدليل.','أداء مستقر ومقاس بنتائج موثقة عبر فترة كافية.'].map((t) => `<button type="button" data-template="${esc(t)}" data-c="${i.c}">${esc(t.slice(0,28))}…</button>`).join('')}</div>
+      <label>الدليل</label><textarea data-f="evidence" data-c="${i.c}" placeholder="مرجع الدليل أو وصفه باختصار">${esc(e.evidence || '')}</textarea>
+      <label>الحكم ومبرره</label><textarea data-f="judgment" data-c="${i.c}" placeholder="لماذا هذا المستوى؟ اختر قالباً ثم عدّله">${esc(e.judgment || '')}</textarea>
       <label><input type="checkbox" data-f="dangerGate" data-c="${i.c}" ${e.dangerGate ? 'checked' : ''} style="width:auto"> بوابة خطر مخترقة (سلامة/سيولة تهدد البقاء)</label>
-      <details><summary>بطاقة المؤشر الكاملة</summary><pre>${esc(i.card)}</pre></details>
-      </details>`;
+      </details>
+      <details><summary>وصف المستويات وبطاقة المؤشر</summary><ol>${i.L.map((l) => `<li>${esc(l)}</li>`).join('')}</ol><pre>${esc(i.card)}</pre></details>
+      </div>`;
     }).join('')}</section>`).join('')}`;
 
-  const save = () => { store.set('assessments', assessments); };
-  document.querySelectorAll('[data-c]').forEach((el) => el.onchange = () => {
-    const c = el.dataset.c, f = el.dataset.f;
-    a.entries[c] ??= {};
-    const old = a.entries[c][f];
-    a.entries[c][f] = f === 'level' ? Number(el.value) || undefined : f === 'dangerGate' ? el.checked : el.value;
-    save(); audit('تغيير قيمة مؤشر', `${c} ${f}: ${old ?? '—'} ← ${a.entries[c][f] ?? '—'}`);
-    if (isConfigured() && user?.token) {
-      const e2 = a.entries[c];
-      db.upsertEntry(user.token, { assessment_id: a.id, indicator_code: c, level: e2.level ?? null, evidence: e2.evidence || null, judgment: e2.judgment || null, danger_gate: Boolean(e2.dangerGate) }).catch(() => {});
-    }
-    if (f === 'level' || f === 'dangerGate') render();
+  const save = () => { store.set('assessments', assessments); const el = $('#saveState'); if (el) el.textContent = 'حُفظ تلقائياً ' + new Date().toLocaleTimeString('ar-SA'); };
+  let saveTimer;
+  const persistEntry = (c) => {
+    save(); clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      if (isConfigured() && user?.token) {
+        const e2 = a.entries[c];
+        db.upsertEntry(user.token, { assessment_id: a.id, indicator_code: c, level: e2.level ?? null, evidence: e2.evidence || null, judgment: e2.judgment || null, danger_gate: Boolean(e2.dangerGate) }).catch(() => {});
+      }
+    }, 600);
+  };
+  document.querySelectorAll('[data-lvl]').forEach((b) => b.onclick = () => {
+    const c = b.dataset.c; a.entries[c] ??= {};
+    const old = a.entries[c].level;
+    a.entries[c].level = Number(b.dataset.lvl);
+    b.parentElement.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
+    audit('تغيير قيمة مؤشر', `${c} level: ${old ?? '—'} ← ${a.entries[c].level}`);
+    persistEntry(c);
   });
+  document.querySelectorAll('[data-template]').forEach((b) => b.onclick = () => {
+    const c = b.dataset.c; a.entries[c] ??= {};
+    a.entries[c].judgment = b.dataset.template;
+    const ta = document.querySelector(`textarea[data-f="judgment"][data-c="${c}"]`);
+    if (ta) { ta.value = b.dataset.template; ta.focus(); }
+    persistEntry(c);
+  });
+  document.querySelectorAll('[data-c]').forEach((el) => {
+    if (el.dataset.lvl || el.dataset.template) return;
+    el.oninput = el.onchange = () => {
+      const c = el.dataset.c, f = el.dataset.f; if (!f) return;
+      a.entries[c] ??= {};
+      a.entries[c][f] = f === 'dangerGate' ? el.checked : el.value;
+      persistEntry(c);
+    };
+  });
+  const nm = $('#nextMissing');
+  if (nm) nm.onclick = () => {
+    const next = INDICATORS.find((i) => !a.entries[i.c]?.level) || INDICATORS.find((i) => !(a.entries[i.c]?.evidence?.trim() && a.entries[i.c]?.judgment?.trim()));
+    if (next) document.getElementById('ind-' + next.c)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
   const reportHtml = () => `<section class="card"><h2>تقرير مستوى التميز — ${esc(school?.name || '')}${r.reportable ? '' : ' (مسودة — غير قابل للإصدار النهائي)'}</h2>
     ${r.reportable ? '' : r.blockers.map((b) => `<p class="warn card">${esc(b)}</p>`).join('')}
     ${r.dangerCauses.length ? `<p class="warn card">بوابة خطر مخترقة: ${r.dangerCauses.map(esc).join('؛ ')}</p>` : ''}
