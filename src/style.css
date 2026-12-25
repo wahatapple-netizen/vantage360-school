@@ -16,3 +16,14 @@ summary{cursor:pointer;font-weight:700}
 pre{white-space:pre-wrap;font:inherit;background:#f7f9fc;padding:12px;border-radius:8px}
 footer{text-align:center;color:#5a6a82;padding:20px;font-size:13px}
 @media print{header,footer,nav,.noprint,details{display:none}main{max-width:none}.card{border:0;break-inside:avoid}table{font-size:12px}}
+.domainnav{position:sticky;top:0;z-index:5;display:flex;gap:6px;flex-wrap:wrap;background:#fff;border:1px solid #dde3ec;border-radius:12px;padding:10px;margin-bottom:16px}
+.domainnav a{background:#e8edf5;color:#16233a;text-decoration:none;border-radius:8px;padding:6px 10px;font-size:13px;font-weight:700}
+.ind{border:1px solid #dde3ec;border-radius:10px;padding:12px 14px;margin-bottom:10px;background:#fff}
+.ind.missing{border-inline-start:4px solid #e0a100}
+.lvls{display:flex;gap:6px;margin:8px 0;flex-wrap:wrap}
+.lvls button{width:42px;height:42px;border-radius:50%;background:#e8edf5;color:#16233a;font-weight:800;padding:0}
+.lvls button.on{background:#0d2b55;color:#fff}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}
+.chips button{background:#eef3ea;color:#274b1f;font-size:13px;padding:6px 10px}
+.saved{color:#146c2e;font-size:13px;font-weight:700}
+.progress{height:10px;background:#e8edf5;border-radius:6px;overflow:hidden}.progress i{display:block;height:100%;background:#146c2e}
