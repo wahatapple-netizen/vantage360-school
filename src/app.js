@@ -35,8 +35,43 @@ async function signIn(email, password) {
   return { email, pilot: true };
 }
 
+const entryCount = (list) => (list || []).reduce((n, a) => n + Object.values(a.entries || {}).filter((e) => e.level || e.evidence || e.judgment).length, 0);
+function backupLocal() {
+  const assessments = store.get('assessments', []);
+  if (!entryCount(assessments)) return;
+  const prev = store.get('localBackup', null);
+  if (!prev || entryCount(assessments) >= entryCount(prev.assessments))
+    store.set('localBackup', { at: new Date().toISOString(), schools: store.get('schools', []), assessments });
+}
+function auditLevels() {
+  const levels = {};
+  for (const e of [...store.get('audit', [])].reverse()) {
+    const m = String(e.detail || '').match(/^(\S+) level: .*← (\d)$/);
+    if (m) levels[m[1]] = Number(m[2]);
+  }
+  return levels;
+}
+async function importLocal() {
+  const backup = store.get('localBackup', null);
+  if (!backup || !isConfigured() || !user?.token) return;
+  const schoolMap = {};
+  for (const s of backup.schools || []) {
+    const row = await db.createSchool(user.token, { name: s.name, city: s.city || null, students: s.students ? Number(s.students) : null });
+    schoolMap[s.id] = row.id;
+  }
+  for (const a of backup.assessments || []) {
+    const row = await db.createAssessment(user.token, { school_id: schoolMap[a.schoolId], assessor: user.userId, methodology_version: 'v1' });
+    for (const [code, e] of Object.entries(a.entries || {}))
+      if (e.level || e.evidence || e.judgment)
+        await db.upsertEntry(user.token, { assessment_id: row.id, indicator_code: code, level: e.level ?? null, evidence: e.evidence || null, judgment: e.judgment || null, danger_gate: Boolean(e.dangerGate) });
+  }
+  store.set('localBackup', null);
+  audit('استيراد تقييمات محلية', `${entryCount(backup.assessments)} مدخلاً`);
+  await syncFromDb();
+}
 async function syncFromDb() {
   if (!isConfigured() || !user?.token) return;
+  backupLocal();
   const [schools, assessments] = await Promise.all([db.listSchools(user.token), db.listAssessments(user.token)]);
   store.set('schools', schools.map((x) => ({ id: x.id, name: x.name, city: x.city, students: x.students })));
   const withEntries = [];
@@ -79,7 +114,13 @@ function renderLogin() {
 function renderHome() {
   const schools = store.get('schools', []);
   const assessments = store.get('assessments', []);
+  const backup = store.get('localBackup', null);
+  const auditCount = Object.keys(auditLevels()).length;
+  const showImport = backup && entryCount(backup.assessments) > entryCount(assessments);
+  const showAuditRestore = !showImport && auditCount && entryCount(assessments) === 0 && assessments.length;
   $('#app').innerHTML = `
+  ${showImport ? `<section class="card warn"><h2>وجدنا تقييماً محلياً سابقاً</h2><p>في هذا المتصفح تقييمات من الوضع التجريبي (${entryCount(backup.assessments)} مدخلاً) غير موجودة في قاعدة البيانات. لن تُحذف قبل نجاح الاستيراد.</p><button id="importLocal">استيراد التقييم المحلي إلى القاعدة</button> <span id="importState"></span></section>` : ''}
+  ${showAuditRestore ? `<section class="card warn"><h2>استعادة مستويات من سجل التدقيق</h2><p>التقييم الحالي فارغ، لكن سجل التدقيق في هذا المتصفح يحمل ${auditCount} مستوى مؤشر سجلته سابقاً. يمكن استعادتها إلى التقييم الحالي؛ الدليل والحكم يعاد إدخالهما من قوالب المبررات.</p><button id="restoreAudit">استعادة المستويات من سجل التدقيق</button> <span id="importState"></span></section>` : ''}
   <section class="card"><h1>مؤسسات تقييم التميز</h1>
   <form id="school"><div class="grid">
     <div><label>اسم المدرسة</label><input name="name" required></div>
@@ -95,6 +136,21 @@ function renderHome() {
         اكتمال ${r.completeness}% ${r.overall !== null ? '· مستوى التميز ' + r.overall : ''} ${r.band ? '· ' + esc(r.band) : ''}</p>`;
     }).join('')}
   </section>`).join('') || '<section class="card">لا مؤسسات بعد.</section>'}`;
+  const imp = $('#importLocal');
+  if (imp) imp.onclick = async () => { imp.disabled = true; $('#importState').textContent = 'جارٍ الاستيراد…'; try { await importLocal(); render(); } catch (err) { imp.disabled = false; $('#importState').textContent = 'تعذر الاستيراد: ' + err.message + ' — بياناتك المحلية محفوظة.'; } };
+  const rst = $('#restoreAudit');
+  if (rst) rst.onclick = async () => {
+    rst.disabled = true; $('#importState').textContent = 'جارٍ الاستعادة…';
+    try {
+      const a = assessments[assessments.length - 1];
+      for (const [code, level] of Object.entries(auditLevels())) {
+        a.entries[code] = { ...(a.entries[code] || {}), level };
+        if (isConfigured() && user?.token) await db.upsertEntry(user.token, { assessment_id: a.id, indicator_code: code, level, evidence: a.entries[code].evidence || null, judgment: a.entries[code].judgment || null, danger_gate: Boolean(a.entries[code].dangerGate) });
+      }
+      store.set('assessments', assessments); audit('استعادة مستويات من سجل التدقيق', a.id);
+      view = { name: 'assessment', id: a.id }; render();
+    } catch (err) { rst.disabled = false; $('#importState').textContent = 'تعذرت الاستعادة: ' + err.message; }
+  };
   $('#school').onsubmit = async (e) => {
     e.preventDefault(); const f = new FormData(e.target);
     let school = { id: crypto.randomUUID(), name: f.get('name'), city: f.get('city'), students: f.get('students') || null };
@@ -173,7 +229,8 @@ function renderAssessment(id) {
     saveTimer = setTimeout(() => {
       if (isConfigured() && user?.token) {
         const e2 = a.entries[c];
-        db.upsertEntry(user.token, { assessment_id: a.id, indicator_code: c, level: e2.level ?? null, evidence: e2.evidence || null, judgment: e2.judgment || null, danger_gate: Boolean(e2.dangerGate) }).catch(() => {});
+        db.upsertEntry(user.token, { assessment_id: a.id, indicator_code: c, level: e2.level ?? null, evidence: e2.evidence || null, judgment: e2.judgment || null, danger_gate: Boolean(e2.dangerGate) })
+          .catch((err) => { backupLocal(); const el = $('#saveState'); if (el) el.textContent = 'حُفظ محلياً؛ تعذر الحفظ في القاعدة: ' + err.message; });
       }
     }, 600);
   };
