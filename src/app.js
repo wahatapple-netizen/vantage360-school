@@ -1,5 +1,6 @@
 import { DOMAINS, INDICATORS } from './data.js';
-import { scoreAssessment } from './scoring.js';
+import { scoreAssessment, METHODOLOGY_VERSION } from './scoring.js';
+import { loadConfig, isConfigured, signInRemote, requestPasswordRecovery, db } from './db.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s = '') => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -14,6 +15,7 @@ function audit(action, detail) {
   const log = store.get('audit', []);
   log.unshift({ at: new Date().toISOString(), actor: user?.email || '—', action, detail });
   store.set('audit', log);
+  if (isConfigured() && user?.token) db.insertAudit(user.token, user.userId || null, action, detail).catch(() => {});
 }
 function nav() {
   $('#nav').innerHTML = user
@@ -26,19 +28,25 @@ function nav() {
 }
 
 async function signIn(email, password) {
-  const cfg = window.V360_CONFIG;
-  if (cfg?.supabaseUrl && cfg?.supabaseAnonKey) {
-    const r = await fetch(`${cfg.supabaseUrl}/auth/v1/token?grant_type=password`, {
-      method: 'POST', headers: { apikey: cfg.supabaseAnonKey, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password }),
-    });
-    if (!r.ok) throw new Error('بيانات الدخول غير صحيحة. تحقق من البريد وكلمة المرور.');
-    const s = await r.json();
-    return { email, token: s.access_token };
-  }
+  await loadConfig();
+  if (isConfigured()) return signInRemote(email, password);
   // Pilot mode until the owner creates the separate Supabase project.
   if (!email || password.length < 6) throw new Error('أدخل بريداً وكلمة مرور من 6 أحرف فأكثر.');
   return { email, pilot: true };
+}
+
+async function syncFromDb() {
+  if (!isConfigured() || !user?.token) return;
+  const [schools, assessments] = await Promise.all([db.listSchools(user.token), db.listAssessments(user.token)]);
+  store.set('schools', schools.map((x) => ({ id: x.id, name: x.name, city: x.city, students: x.students })));
+  const withEntries = [];
+  for (const a of assessments) {
+    const rows = await db.listEntries(user.token, a.id);
+    const entries = {};
+    for (const e of rows) entries[e.indicator_code] = { level: e.level ?? undefined, evidence: e.evidence || '', judgment: e.judgment || '', dangerGate: e.danger_gate };
+    withEntries.push({ id: a.id, schoolId: a.school_id, date: (a.created_at || '').slice(0, 10), entries });
+  }
+  store.set('assessments', withEntries);
 }
 
 function renderLogin() {
@@ -47,12 +55,23 @@ function renderLogin() {
     <p class="muted">الحسابات بدعوة من مدير المنصة فقط؛ لا يوجد تسجيل ذاتي. خدمة تقييم تميز مستقلة عن خدمة التحليل والإنقاذ.</p>
     <form id="login"><label>البريد</label><input name="email" type="email" required>
     <label>كلمة المرور</label><input name="password" type="password" required>
-    <p id="err" style="color:#b00020"></p><button>دخول</button></form>
-    <p class="muted">وضع تجريبي داخلي حتى ربط مشروع Supabase المنفصل؛ البيانات تحفظ في هذا المتصفح.</p></section>`;
+    <p id="err" style="color:#b00020"></p><button>دخول</button>
+    <button type="button" id="forgot" class="ghost">نسيت كلمة المرور؟</button></form>
+    <p class="muted">${METHODOLOGY_VERSION}</p>
+    <p class="muted" id="modeNote">وضع تجريبي داخلي حتى ربط مشروع Supabase المنفصل؛ البيانات تحفظ في هذا المتصفح.</p></section>`;
+  loadConfig().then(() => { const n = $('#modeNote'); if (n && isConfigured()) n.textContent = 'متصل بقاعدة بيانات Supabase المنفصلة لخدمة التميز.'; });
+  $('#forgot').onclick = async () => {
+    const email = new FormData($('#login')).get('email');
+    if (!email) { $('#err').textContent = 'أدخل بريدك أولاً ثم اضغط نسيت كلمة المرور.'; return; }
+    await loadConfig();
+    if (!isConfigured()) { $('#err').textContent = 'استعادة كلمة المرور تتاح بعد ربط مشروع Supabase المنفصل.'; return; }
+    try { await requestPasswordRecovery(email); $('#err').style.color = '#146c2e'; $('#err').textContent = 'إن كان البريد مسجلاً لدينا فستصلك رسالة لاستعادة كلمة المرور.'; }
+    catch (err) { $('#err').textContent = err.message; }
+  };
   $('#login').onsubmit = async (e) => {
     e.preventDefault();
     const f = new FormData(e.target);
-    try { user = await signIn(f.get('email'), f.get('password')); store.set('user', user); audit('تسجيل دخول', user.pilot ? 'وضع تجريبي' : 'Supabase'); render(); }
+    try { user = await signIn(f.get('email'), f.get('password')); store.set('user', user); audit('تسجيل دخول', user.pilot ? 'وضع تجريبي' : 'Supabase'); await syncFromDb().catch(() => {}); render(); }
     catch (err) { $('#err').textContent = err.message; }
   };
 }
@@ -76,13 +95,22 @@ function renderHome() {
         اكتمال ${r.completeness}% ${r.overall !== null ? '· مستوى التميز ' + r.overall : ''} ${r.band ? '· ' + esc(r.band) : ''}</p>`;
     }).join('')}
   </section>`).join('') || '<section class="card">لا مؤسسات بعد.</section>'}`;
-  $('#school').onsubmit = (e) => {
+  $('#school').onsubmit = async (e) => {
     e.preventDefault(); const f = new FormData(e.target);
-    schools.push({ id: crypto.randomUUID(), name: f.get('name'), city: f.get('city'), students: f.get('students') });
-    store.set('schools', schools); audit('إنشاء مؤسسة', f.get('name')); render();
+    let school = { id: crypto.randomUUID(), name: f.get('name'), city: f.get('city'), students: f.get('students') || null };
+    if (isConfigured() && user?.token) {
+      const row = await db.createSchool(user.token, { name: school.name, city: school.city, students: school.students ? Number(school.students) : null });
+      school = { id: row.id, name: row.name, city: row.city, students: row.students };
+    }
+    schools.push(school);
+    store.set('schools', schools); audit('إنشاء مؤسسة', school.name); render();
   };
-  document.querySelectorAll('[data-new]').forEach((b) => b.onclick = () => {
-    const a = { id: crypto.randomUUID(), schoolId: b.dataset.new, date: new Date().toISOString().slice(0, 10), entries: {} };
+  document.querySelectorAll('[data-new]').forEach((b) => b.onclick = async () => {
+    let a = { id: crypto.randomUUID(), schoolId: b.dataset.new, date: new Date().toISOString().slice(0, 10), entries: {} };
+    if (isConfigured() && user?.token) {
+      const row = await db.createAssessment(user.token, { school_id: a.schoolId, assessor: user.userId, methodology_version: 'v1' });
+      a = { ...a, id: row.id };
+    }
     assessments.push(a); store.set('assessments', assessments); audit('إنشاء تقييم تميز', a.id);
     view = { name: 'assessment', id: a.id }; render();
   });
@@ -103,7 +131,9 @@ function renderAssessment(id) {
       <div>النتائج<div class="big">${r.results ?? '—'}</div></div>
       <div>اكتمال الدليل والحكم<div class="big">${r.evidenceRate}%</div></div>
     </div>
+    ${r.dangerCauses.length ? `<p class="warn card">بوابة خطر مخترقة: ${r.dangerCauses.map(esc).join('؛ ')}. تُنصح المدرسة من خارج هذه الخدمة بخدمة التحليل والإنقاذ.</p>` : ''}
     ${r.blockers.map((b) => `<p class="warn card">${esc(b)}</p>`).join('')}
+    <p class="muted">${esc(r.methodology)}</p>
     <p class="noprint"><button id="report">تقرير مستوى التميز</button>
     <button id="excel" class="ghost">تصدير Excel</button>
     <button id="print" class="ghost">طباعة التقرير</button></p>
@@ -136,18 +166,25 @@ function renderAssessment(id) {
     const old = a.entries[c][f];
     a.entries[c][f] = f === 'level' ? Number(el.value) || undefined : f === 'dangerGate' ? el.checked : el.value;
     save(); audit('تغيير قيمة مؤشر', `${c} ${f}: ${old ?? '—'} ← ${a.entries[c][f] ?? '—'}`);
+    if (isConfigured() && user?.token) {
+      const e2 = a.entries[c];
+      db.upsertEntry(user.token, { assessment_id: a.id, indicator_code: c, level: e2.level ?? null, evidence: e2.evidence || null, judgment: e2.judgment || null, danger_gate: Boolean(e2.dangerGate) }).catch(() => {});
+    }
     if (f === 'level' || f === 'dangerGate') render();
   });
-  const reportHtml = () => `<section class="card"><h2>تقرير مستوى التميز — ${esc(school?.name || '')}</h2>
+  const reportHtml = () => `<section class="card"><h2>تقرير مستوى التميز — ${esc(school?.name || '')}${r.reportable ? '' : ' (مسودة — غير قابل للإصدار النهائي)'}</h2>
+    ${r.reportable ? '' : r.blockers.map((b) => `<p class="warn card">${esc(b)}</p>`).join('')}
+    ${r.dangerCauses.length ? `<p class="warn card">بوابة خطر مخترقة: ${r.dangerCauses.map(esc).join('؛ ')}</p>` : ''}
     <p>المستوى الكلي: <strong>${r.overall ?? 'غير مكتمل'}</strong> · ${esc(r.band || '')}</p>
     <p>النضج ${r.maturity ?? '—'} · النتائج ${r.results ?? '—'} · اكتمال الأدلة ${r.evidenceRate}%</p>
     <h3>ما يلزم لرفع جوانب النقص</h3><table><tr><th>المؤشر</th><th>المستوى</th><th>الإجراء</th><th>المسؤول</th><th>الأفق</th><th>قياس التحقق</th></tr>
     ${r.gaps.map((g) => `<tr><td>${g.code} ${esc(g.name)}</td><td>${g.level}</td><td>${esc(g.action)}</td><td>${esc(g.owner)}</td><td>${esc(g.horizon)}</td><td>${esc(g.measure)}</td></tr>`).join('')}</table>
-    <p class="muted">مسودة منهجية بانتظار الاعتماد والتجريب الميداني؛ ليست شهادة اعتماد رسمية.</p></section>`;
+    <p class="muted">${esc(r.methodology)}</p></section>`;
   $('#report').onclick = () => { $('#reportBox').innerHTML = reportHtml(); audit('عرض تقرير التميز', a.id); };
   $('#print').onclick = () => { $('#reportBox').innerHTML = reportHtml(); audit('طباعة التقرير', a.id); window.print(); };
   $('#excel').onclick = () => {
-    const rows = [['الرمز','المجال','المعيار','المؤشر','النوع','المستوى','الدليل','الحكم'],
+    const rows = [['تقرير مستوى التميز', school?.name || ''], ['المستوى الكلي', r.overall ?? 'غير مكتمل'], ['التصنيف', r.band || ''], ['النضج', r.maturity ?? ''], ['النتائج', r.results ?? ''], ['اكتمال الأدلة %', r.evidenceRate], ['قابل للإصدار النهائي', r.reportable ? 'نعم' : 'لا — مسودة'], ['المنهجية', r.methodology], [],
+      ['الرمز','المجال','المعيار','المؤشر','النوع','المستوى','الدليل','الحكم'],
       ...INDICATORS.map((i) => [i.c, i.domainName, i.standardName, i.n, i.t, a.entries[i.c]?.level || '', a.entries[i.c]?.evidence || '', a.entries[i.c]?.judgment || ''])];
     const xml = `<?xml version="1.0"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Worksheet ss:Name="VANTAGE360"><Table>${rows.map((row) => `<Row>${row.map((c) => `<Cell><Data ss:Type="String">${esc(c)}</Data></Cell>`).join('')}</Row>`).join('')}</Table></Worksheet></Workbook>`;
     const url = URL.createObjectURL(new Blob([xml], { type: 'application/vnd.ms-excel' }));
@@ -171,4 +208,4 @@ function render() {
   if (view.name === 'audit') return renderAudit();
   renderHome();
 }
-render();
+loadConfig().then(() => syncFromDb().catch(() => {})).finally(render);
