@@ -1,6 +1,7 @@
 import { DOMAINS, INDICATORS } from './data.js';
 import { scoreAssessment, METHODOLOGY_VERSION } from './scoring.js';
 import { loadConfig, isConfigured, signInRemote, requestPasswordRecovery, db } from './db.js';
+import { entryCount as syncEntryCount, richestLocal, planUpload, syncStateAfter } from './syncState.js';
 import { groupUndocumented, buildProposals, validateProposals, applyProposals, domainEvidenceSession, fillDomainEvidence, validateDomainEvidence } from './bulkDoc.js';
 
 const $ = (s) => document.querySelector(s);
@@ -36,7 +37,10 @@ async function signIn(email, password) {
   return { email, pilot: true };
 }
 
-const entryCount = (list) => (list || []).reduce((n, a) => n + Object.values(a.entries || {}).filter((e) => e.level || e.evidence || e.judgment).length, 0);
+const entryCount = syncEntryCount;
+let syncStatus = store.get('syncStatus', null);
+let pendingPlan = null;
+function setSyncStatus(st) { syncStatus = { ...st, at: new Date().toISOString() }; store.set('syncStatus', syncStatus); }
 function backupLocal() {
   const assessments = store.get('assessments', []);
   if (!entryCount(assessments)) return;
@@ -52,29 +56,8 @@ function auditLevels() {
   }
   return levels;
 }
-async function importLocal() {
-  const backup = store.get('localBackup', null);
-  if (!backup || !isConfigured() || !user?.token) return;
-  const schoolMap = {};
-  for (const s of backup.schools || []) {
-    const row = await db.createSchool(user.token, { name: s.name, city: s.city || null, students: s.students ? Number(s.students) : null });
-    schoolMap[s.id] = row.id;
-  }
-  for (const a of backup.assessments || []) {
-    const row = await db.createAssessment(user.token, { school_id: schoolMap[a.schoolId], assessor: user.userId, methodology_version: 'v1' });
-    for (const [code, e] of Object.entries(a.entries || {}))
-      if (e.level || e.evidence || e.judgment)
-        await db.upsertEntry(user.token, { assessment_id: row.id, indicator_code: code, level: e.level ?? null, evidence: e.evidence || null, judgment: e.judgment || null, danger_gate: Boolean(e.dangerGate) });
-  }
-  store.set('localBackup', null);
-  audit('استيراد تقييمات محلية', `${entryCount(backup.assessments)} مدخلاً`);
-  await syncFromDb();
-}
-async function syncFromDb() {
-  if (!isConfigured() || !user?.token) return;
-  backupLocal();
+async function fetchRemote() {
   const [schools, assessments] = await Promise.all([db.listSchools(user.token), db.listAssessments(user.token)]);
-  store.set('schools', schools.map((x) => ({ id: x.id, name: x.name, city: x.city, students: x.students })));
   const withEntries = [];
   for (const a of assessments) {
     const rows = await db.listEntries(user.token, a.id);
@@ -82,7 +65,76 @@ async function syncFromDb() {
     for (const e of rows) entries[e.indicator_code] = { level: e.level ?? undefined, evidence: e.evidence || '', judgment: e.judgment || '', dangerGate: e.danger_gate };
     withEntries.push({ id: a.id, schoolId: a.school_id, date: (a.created_at || '').slice(0, 10), entries });
   }
-  store.set('assessments', withEntries);
+  return { schools: schools.map((x) => ({ id: x.id, name: x.name, city: x.city, students: x.students })), assessments: withEntries };
+}
+function localSnapshot() {
+  return richestLocal(
+    { schools: store.get('schools', []), assessments: store.get('assessments', []) },
+    store.get('localBackup', null));
+}
+// Upload local-only data. Idempotent: local UUIDs are reused as database ids
+// and existing schools/assessments are matched first, so re-pressing the
+// button or retrying after a partial failure never duplicates. Local data
+// and its backup are kept until the database copy is verified by re-sync.
+async function uploadLocal() {
+  if (!isConfigured() || !user?.token) throw new Error('يلزم الدخول بحساب حقيقي أولاً.');
+  const local = localSnapshot();
+  const remote = await fetchRemote();
+  const plan = planUpload(local, remote);
+  const schoolMap = { ...plan.schoolMap };
+  for (const s of plan.schoolsToCreate) {
+    const row = await db.createSchool(user.token, { id: s.id, name: s.name, city: s.city || null, students: s.students ? Number(s.students) : null });
+    schoolMap[s.id] = row.id;
+  }
+  const assessmentMap = {};
+  for (const a of local.assessments) {
+    const existing = remote.assessments.find((r) => r.id === a.id);
+    if (existing) { assessmentMap[a.id] = existing.id; continue; }
+    if (!plan.assessmentsToCreate.includes(a)) continue;
+    const row = await db.createAssessment(user.token, { id: a.id, school_id: schoolMap[a.schoolId], assessor: user.userId, methodology_version: 'v1' });
+    assessmentMap[a.id] = row.id;
+  }
+  for (const a of local.assessments) {
+    const target = assessmentMap[a.id];
+    if (!target) continue;
+    for (const [code, e] of Object.entries(a.entries || {}))
+      if (e.level || e.evidence || e.judgment)
+        await db.upsertEntry(user.token, { assessment_id: target, indicator_code: code, level: e.level ?? null, evidence: e.evidence || null, judgment: e.judgment || null, danger_gate: Boolean(e.dangerGate) });
+  }
+  const verified = await fetchRemote();
+  const check = planUpload(local, verified);
+  if (check.needsUpload) throw new Error('لم يكتمل التحقق من الرفع في القاعدة؛ بياناتك المحلية محفوظة، أعد المحاولة.');
+  store.set('schools', verified.schools);
+  store.set('assessments', verified.assessments);
+  store.set('localBackup', null);
+  pendingPlan = null;
+  setSyncStatus(syncStateAfter({ ok: true, plan: check }));
+  audit('رفع بيانات محلية إلى القاعدة', `${entryCount(local.assessments)} مدخلاً`);
+}
+async function syncFromDb() {
+  if (!isConfigured() || !user?.token) return;
+  backupLocal();
+  let remote;
+  try { remote = await fetchRemote(); }
+  catch (err) {
+    pendingPlan = planUpload(localSnapshot(), null);
+    setSyncStatus(syncStateAfter({ ok: false, error: err }));
+    throw err;
+  }
+  const local = localSnapshot();
+  const plan = planUpload(local, remote);
+  pendingPlan = plan.needsUpload ? plan : null;
+  setSyncStatus(syncStateAfter({ ok: true, plan }));
+  if (plan.needsUpload) {
+    // Keep the richer local data visible; never overwrite it with the
+    // emptier database copy before the user uploads it.
+    store.set('schools', local.schools);
+    store.set('assessments', local.assessments);
+    backupLocal();
+  } else {
+    store.set('schools', remote.schools);
+    store.set('assessments', remote.assessments);
+  }
 }
 
 function renderLogin() {
@@ -107,7 +159,7 @@ function renderLogin() {
   $('#login').onsubmit = async (e) => {
     e.preventDefault();
     const f = new FormData(e.target);
-    try { user = await signIn(f.get('email'), f.get('password')); store.set('user', user); audit('تسجيل دخول', user.pilot ? 'وضع تجريبي' : 'Supabase'); await syncFromDb().catch(() => {}); render(); }
+    try { user = await signIn(f.get('email'), f.get('password')); store.set('user', user); audit('تسجيل دخول', user.pilot ? 'وضع تجريبي' : 'Supabase'); await syncFromDb().catch(() => {}); render(); // failure shown as banner via syncStatus }
     catch (err) { $('#err').textContent = err.message; }
   };
 }
@@ -115,12 +167,17 @@ function renderLogin() {
 function renderHome() {
   const schools = store.get('schools', []);
   const assessments = store.get('assessments', []);
-  const backup = store.get('localBackup', null);
   const auditCount = Object.keys(auditLevels()).length;
-  const showImport = backup && entryCount(backup.assessments) > entryCount(assessments);
+  const local = localSnapshot();
+  const plan = user?.token ? (pendingPlan || planUpload(local, syncStatus?.state === 'synced' ? { schools, assessments } : null)) : null;
+  const showImport = Boolean(user?.token && plan?.needsUpload);
   const showAuditRestore = !showImport && auditCount && entryCount(assessments) === 0 && assessments.length;
+  const syncBanner = !user?.token ? ''
+    : syncStatus?.state === 'error' ? `<section class="card warn"><h2>تعذرت المزامنة مع قاعدة البيانات</h2><p>${esc(syncStatus.message)}</p></section>`
+    : syncStatus?.state === 'synced' && !showImport ? `<section class="card"><p>حالة الحفظ: <strong>محفوظ في القاعدة</strong></p></section>` : '';
   $('#app').innerHTML = `
-  ${showImport ? `<section class="card warn"><h2>وجدنا تقييماً محلياً سابقاً</h2><p>في هذا المتصفح تقييمات من الوضع التجريبي (${entryCount(backup.assessments)} مدخلاً) غير موجودة في قاعدة البيانات. لن تُحذف قبل نجاح الاستيراد.</p><button id="importLocal">استيراد التقييم المحلي إلى القاعدة</button> <span id="importState"></span></section>` : ''}
+  ${syncBanner}
+  ${showImport ? `<section class="card warn"><h2>بيانات محلية غير محفوظة في القاعدة</h2><p>في هذا المتصفح ${local.schools.length} مؤسسة و${local.assessments.length} تقييم (${entryCount(local.assessments)} مدخلاً) غير مؤكدة في قاعدة البيانات، فلن تظهر من متصفح آخر. لن تُحذف قبل نجاح الرفع والتحقق منه.</p><button id="importLocal">رفعها الآن إلى القاعدة</button> <span id="importState"></span></section>` : ''}
   ${showAuditRestore ? `<section class="card warn"><h2>استعادة مستويات من سجل التدقيق</h2><p>التقييم الحالي فارغ، لكن سجل التدقيق في هذا المتصفح يحمل ${auditCount} مستوى مؤشر سجلته سابقاً. يمكن استعادتها إلى التقييم الحالي؛ الدليل والحكم يعاد إدخالهما من قوالب المبررات.</p><button id="restoreAudit">استعادة المستويات من سجل التدقيق</button> <span id="importState"></span></section>` : ''}
   <section class="card"><h1>مؤسسات تقييم التميز</h1>
   <form id="school"><div class="grid">
@@ -138,7 +195,7 @@ function renderHome() {
     }).join('')}
   </section>`).join('') || '<section class="card">لا مؤسسات بعد.</section>'}`;
   const imp = $('#importLocal');
-  if (imp) imp.onclick = async () => { imp.disabled = true; $('#importState').textContent = 'جارٍ الاستيراد…'; try { await importLocal(); render(); } catch (err) { imp.disabled = false; $('#importState').textContent = 'تعذر الاستيراد: ' + err.message + ' — بياناتك المحلية محفوظة.'; } };
+  if (imp) imp.onclick = async () => { imp.disabled = true; $('#importState').textContent = 'جارٍ الرفع والتحقق…'; try { await uploadLocal(); render(); } catch (err) { imp.disabled = false; setSyncStatus(syncStateAfter({ ok: false, error: err })); $('#importState').textContent = 'تعذر الرفع: ' + err.message + ' — بياناتك المحلية محفوظة في هذا المتصفح.'; } };
   const rst = $('#restoreAudit');
   if (rst) rst.onclick = async () => {
     rst.disabled = true; $('#importState').textContent = 'جارٍ الاستعادة…';
@@ -156,8 +213,10 @@ function renderHome() {
     e.preventDefault(); const f = new FormData(e.target);
     let school = { id: crypto.randomUUID(), name: f.get('name'), city: f.get('city'), students: f.get('students') || null };
     if (isConfigured() && user?.token) {
-      const row = await db.createSchool(user.token, { name: school.name, city: school.city, students: school.students ? Number(school.students) : null });
-      school = { id: row.id, name: row.name, city: row.city, students: row.students };
+      try {
+        const row = await db.createSchool(user.token, { id: school.id, name: school.name, city: school.city, students: school.students ? Number(school.students) : null });
+        school = { id: row.id, name: row.name, city: row.city, students: row.students };
+      } catch (err) { setSyncStatus(syncStateAfter({ ok: false, error: err })); pendingPlan = null; }
     }
     schools.push(school);
     store.set('schools', schools); audit('إنشاء مؤسسة', school.name); render();
@@ -165,8 +224,10 @@ function renderHome() {
   document.querySelectorAll('[data-new]').forEach((b) => b.onclick = async () => {
     let a = { id: crypto.randomUUID(), schoolId: b.dataset.new, date: new Date().toISOString().slice(0, 10), entries: {} };
     if (isConfigured() && user?.token) {
-      const row = await db.createAssessment(user.token, { school_id: a.schoolId, assessor: user.userId, methodology_version: 'v1' });
-      a = { ...a, id: row.id };
+      try {
+        const row = await db.createAssessment(user.token, { id: a.id, school_id: a.schoolId, assessor: user.userId, methodology_version: 'v1' });
+        a = { ...a, id: row.id };
+      } catch (err) { setSyncStatus(syncStateAfter({ ok: false, error: err })); pendingPlan = null; }
     }
     assessments.push(a); store.set('assessments', assessments); audit('إنشاء تقييم تميز', a.id);
     view = { name: 'assessment', id: a.id }; render();
@@ -190,7 +251,7 @@ function renderAssessment(id) {
     </div>
     ${r.dangerCauses.length ? `<p class="warn card">بوابة خطر مخترقة: ${r.dangerCauses.map(esc).join('؛ ')}. تُنصح المدرسة من خارج هذه الخدمة بخدمة التحليل والإنقاذ.</p>` : ''}
     ${r.blockers.map((b) => `<p class="warn card">${esc(b)}</p>`).join('')}
-    <p class="muted">${esc(r.methodology)}</p>
+    <p class="muted">${esc(r.methodology)}</p><p>حالة الحفظ: <strong>${syncStatus?.state === 'synced' && !pendingPlan ? 'محفوظ في القاعدة' : 'محلي فقط — غير مؤكد في القاعدة'}</strong>${syncStatus?.state === 'error' ? ' · ' + esc(syncStatus.message) : ''}</p>
     <p class="noprint"><button id="report">تقرير مستوى التميز</button>
     <button id="excel" class="ghost">تصدير Excel</button>
     <button id="print" class="ghost">طباعة التقرير</button></p>
@@ -365,7 +426,7 @@ function renderAssessment(id) {
     <p>النضج ${r.maturity ?? '—'} · النتائج ${r.results ?? '—'} · اكتمال الأدلة ${r.evidenceRate}%</p>
     <h3>ما يلزم لرفع جوانب النقص</h3><table><tr><th>المؤشر</th><th>المستوى</th><th>الإجراء</th><th>المسؤول</th><th>الأفق</th><th>قياس التحقق</th></tr>
     ${r.gaps.map((g) => `<tr><td>${g.code} ${esc(g.name)}</td><td>${g.level}</td><td>${esc(g.action)}</td><td>${esc(g.owner)}</td><td>${esc(g.horizon)}</td><td>${esc(g.measure)}</td></tr>`).join('')}</table>
-    <p class="muted">${esc(r.methodology)}</p></section>`;
+    <p class="muted">${esc(r.methodology)}</p><p>حالة الحفظ: <strong>${syncStatus?.state === 'synced' && !pendingPlan ? 'محفوظ في القاعدة' : 'محلي فقط — غير مؤكد في القاعدة'}</strong>${syncStatus?.state === 'error' ? ' · ' + esc(syncStatus.message) : ''}</p></section>`;
   $('#report').onclick = () => { $('#reportBox').innerHTML = reportHtml(); audit('عرض تقرير التميز', a.id); };
   $('#print').onclick = () => { $('#reportBox').innerHTML = reportHtml(); audit('طباعة التقرير', a.id); window.print(); };
   $('#excel').onclick = () => {
@@ -394,4 +455,4 @@ function render() {
   if (view.name === 'audit') return renderAudit();
   renderHome();
 }
-loadConfig().then(() => syncFromDb().catch(() => {})).finally(render);
+loadConfig().then(() => syncFromDb().catch(() => {})).finally(render); // sync failure renders as a visible banner, never silent
