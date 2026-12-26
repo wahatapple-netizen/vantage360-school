@@ -35,8 +35,8 @@ test('synthetic cohort diverges radically and bands follow the score', () => {
   const excellent = scoreAssessment(INDICATORS, mk((i) => 5 + (hash(i.c) % 2)));
   const medium = scoreAssessment(INDICATORS, mk((i) => 3 + (hash(i.c) % 2)));
   const weak = scoreAssessment(INDICATORS, mk((i) => 1 + (hash(i.c) % 2)));
-  assert.equal(excellent.overall, 90); assert.equal(excellent.band, 'تميز متقدم');
-  assert.equal(medium.overall, 50); assert.equal(medium.band, 'نضج تأسيسي');
+  assert.equal(excellent.overall, 90); assert.equal(excellent.band, 'المدرسة الرائدة');
+  assert.equal(medium.overall, 50); assert.equal(medium.band, 'ممارس');
   assert.equal(weak.overall, 10); assert.match(weak.band, /بوابة خطر/); // weak safety indicators breach the gate
   assert.ok(excellent.reportable && medium.reportable);
 });
