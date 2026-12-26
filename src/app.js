@@ -159,7 +159,7 @@ function renderLogin() {
   $('#login').onsubmit = async (e) => {
     e.preventDefault();
     const f = new FormData(e.target);
-    try { user = await signIn(f.get('email'), f.get('password')); store.set('user', user); audit('تسجيل دخول', user.pilot ? 'وضع تجريبي' : 'Supabase'); await syncFromDb().catch(() => {}); render(); // failure shown as banner via syncStatus }
+    try { user = await signIn(f.get('email'), f.get('password')); store.set('user', user); audit('تسجيل دخول', user.pilot ? 'وضع تجريبي' : 'Supabase'); await syncFromDb().catch(() => {}); render(); } // failure shown as banner via syncStatus
     catch (err) { $('#err').textContent = err.message; }
   };
 }

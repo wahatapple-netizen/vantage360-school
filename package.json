@@ -1,1 +1,1 @@
-{"name":"vantage360","private":true,"type":"module","scripts":{"test":"node --test tests/*.test.js","build":"node -e \"import('./src/scoring.js').then(()=>console.log('build ok'))\""}}
+{"name":"vantage360","private":true,"scripts":{"build":"npm run check && node -e \"import('./src/scoring.js').then(()=>console.log('build ok'))\"","check":"for f in src/*.js api/*.js; do node --check \"$f\" || exit 1; done && echo 'syntax ok'","test":"npm run check && node --test tests/*.test.js"},"type":"module"}
