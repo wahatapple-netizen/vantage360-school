@@ -3,6 +3,7 @@ import { scoreAssessment, METHODOLOGY_VERSION } from './scoring.js';
 import { loadConfig, isConfigured, signInRemote, refreshSession, requestPasswordRecovery, db } from './db.js';
 import { withAuthRetry, isSessionExpiring, SESSION_EXPIRED_MESSAGE } from './session.js';
 import { entryCount as syncEntryCount, richestLocal, planUpload, syncStateAfter } from './syncState.js';
+import { buildReport } from './report.js';
 import { groupUndocumented, buildProposals, validateProposals, applyProposals, domainEvidenceSession, fillDomainEvidence, validateDomainEvidence } from './bulkDoc.js';
 
 const $ = (s) => document.querySelector(s);
@@ -453,16 +454,9 @@ function renderAssessment(id) {
       renderAssessment(a.id);
     };
   };
-  const reportHtml = () => `<section class="card"><p class="muted">شركة VANTAGE 360 — خدمة تقييم تميز المدارس</p><h2>تقرير مستوى التميز — ${esc(school?.name || '')}${r.reportable ? '' : ' (مسودة — غير قابل للإصدار النهائي)'}</h2>
-    ${r.reportable ? '' : r.blockers.map((b) => `<p class="warn card">${esc(b)}</p>`).join('')}
-    ${r.dangerCauses.length ? `<p class="warn card">بوابة خطر مخترقة: ${r.dangerCauses.map(esc).join('؛ ')}</p>` : ''}
-    <p>المستوى الكلي: <strong>${r.overall ?? 'غير مكتمل'}</strong> · ${esc(r.band || '')}</p>
-    <p>النضج ${r.maturity ?? '—'} · النتائج ${r.results ?? '—'} · اكتمال الأدلة ${r.evidenceRate}%</p>
-    <h3>ما يلزم لرفع جوانب النقص</h3><table><tr><th>المؤشر</th><th>المستوى</th><th>الإجراء</th><th>المسؤول</th><th>الأفق</th><th>قياس التحقق</th></tr>
-    ${r.gaps.map((g) => `<tr><td>${g.code} ${esc(g.name)}</td><td>${g.level}</td><td>${esc(g.action)}</td><td>${esc(g.owner)}</td><td>${esc(g.horizon)}</td><td>${esc(g.measure)}</td></tr>`).join('')}</table>
-    <p class="muted">${esc(r.methodology)}</p><p>حالة الحفظ: <strong>${syncStatus?.state === 'synced' && !pendingPlan ? 'محفوظ في القاعدة' : 'محلي فقط — غير مؤكد في القاعدة'}</strong>${syncStatus?.state === 'error' ? ' · ' + esc(syncStatus.message) : ''}</p></section>`;
+  const reportHtml = () => buildReport({ school, assessment: a, indicators: INDICATORS, domains: DOMAINS, result: r });
   $('#report').onclick = () => { $('#reportBox').innerHTML = reportHtml(); audit('عرض تقرير التميز', a.id); };
-  $('#print').onclick = () => { $('#reportBox').innerHTML = reportHtml(); audit('طباعة التقرير', a.id); window.print(); };
+  $('#print').onclick = () => { $('#reportBox').innerHTML = reportHtml(); audit('طباعة التقرير', a.id); document.body.classList.add('printing-report'); const done = () => { document.body.classList.remove('printing-report'); window.removeEventListener('afterprint', done); }; window.addEventListener('afterprint', done); window.print(); };
   $('#excel').onclick = () => {
     const rows = [['شركة VANTAGE 360 — خدمة تقييم تميز المدارس', ''], ['تقرير مستوى التميز', school?.name || ''], ['المستوى الكلي', r.overall ?? 'غير مكتمل'], ['التصنيف', r.band || ''], ['النضج', r.maturity ?? ''], ['النتائج', r.results ?? ''], ['اكتمال الأدلة %', r.evidenceRate], ['قابل للإصدار النهائي', r.reportable ? 'نعم' : 'لا — مسودة'], ['المنهجية', r.methodology], [],
       ['الرمز','المجال','المعيار','المؤشر','النوع','المستوى','الدليل','الحكم'],

@@ -27,3 +27,85 @@ footer{text-align:center;color:#5a6a82;padding:20px;font-size:13px}
 .chips button{background:#eef3ea;color:#274b1f;font-size:13px;padding:6px 10px}
 .saved{color:#146c2e;font-size:13px;font-weight:700}
 .progress{height:10px;background:#e8edf5;border-radius:6px;overflow:hidden}.progress i{display:block;height:100%;background:#146c2e}
+
+/* ===== Client report (screen + print) ===== */
+.rpt{--navy:#0d2b55;--gold:#c9a84c;--ink:#16233a;--mut:#5a6a82;color:var(--ink);font-family:'IBM Plex Sans Arabic',system-ui,'Segoe UI',Tahoma,sans-serif;line-height:1.75}
+.rpt-page{background:#fff;border:1px solid #dde3ec;border-radius:14px;padding:34px 38px;margin-bottom:18px}
+.rpt-cover{background:linear-gradient(160deg,#0a2144 0%,#0d2b55 55%,#123a6e 100%);color:#fff;border:0;min-height:640px;display:flex;flex-direction:column}
+.rpt-cover-brand{display:flex;justify-content:space-between;align-items:center;border-bottom:2px solid var(--gold);padding-bottom:14px;font-size:14px}
+.rpt-logo{font-weight:800;letter-spacing:2px;font-size:20px;color:var(--gold)}
+.rpt-cover-main{flex:1;display:flex;flex-direction:column;justify-content:center;text-align:center;padding:40px 0}
+.rpt-kicker{color:var(--gold);font-weight:700;letter-spacing:1px;margin:0}
+.rpt-cover h1{font-size:40px;line-height:1.4;margin:12px 0 6px}
+.rpt-cover-meta{opacity:.85;margin:0 0 26px}
+.rpt-cover-score{text-align:center}
+.rpt-cover-score strong{display:block;font-size:96px;line-height:1.1;color:#fff}
+.rpt-cover-score span{display:block;font-size:26px;font-weight:800;color:var(--gold)}
+.rpt-virtual{background:rgba(201,168,76,.18);border:1px solid var(--gold);border-radius:10px;padding:10px 16px;margin:24px auto 0;max-width:560px;font-weight:700}
+.rpt-cover-foot{opacity:.8;font-size:13px;border-top:1px solid rgba(255,255,255,.25);padding-top:14px;margin:0}
+.rpt-h{color:var(--navy);border-bottom:3px solid var(--gold);padding-bottom:8px;font-size:26px;margin:0 0 18px}
+.rpt-h3{color:var(--navy);font-size:19px;margin:24px 0 10px}
+.rpt-verdict{font-size:21px;font-weight:800;color:var(--navy);background:#f4f7fb;border-inline-start:5px solid var(--gold);padding:14px 18px;border-radius:10px}
+.rpt-kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:18px 0}
+.rpt-kpis>div{background:#f4f7fb;border:1px solid #dde3ec;border-radius:12px;padding:14px;text-align:center}
+.rpt-kpis small{display:block;color:var(--mut);font-weight:700}
+.rpt-kpis strong{display:block;font-size:38px;color:var(--navy);line-height:1.25}
+.rpt-kpis span{color:var(--mut);font-size:13px}
+.rpt-band-strip{position:relative;display:flex;border-radius:10px;overflow:visible;margin:30px 0 8px;border:1px solid #dde3ec}
+.rpt-band-seg{background:#eef2f8;text-align:center;padding:10px 2px;border-inline-end:1px solid #fff}
+.rpt-band-seg strong{display:block;font-size:14px;color:var(--navy)}
+.rpt-band-seg small{color:var(--mut)}
+.rpt-band-seg.active{background:var(--navy)}
+.rpt-band-seg.active strong{color:var(--gold)}
+.rpt-band-seg.active small{color:#dbe4f2}
+.rpt-band-marker{position:absolute;top:-24px;transform:translateX(50%);background:var(--gold);color:#0a2144;font-weight:800;border-radius:8px;padding:1px 10px;font-size:14px}
+.rpt-band-marker::after{content:'';position:absolute;bottom:-6px;inset-inline-start:50%;transform:translateX(50%);border:6px solid transparent;border-top-color:var(--gold);border-bottom:0}
+.rpt-messages li{margin-bottom:8px}
+.rpt-danger{background:#fdf0ec;border:1px solid #e5a58f;border-radius:10px;padding:12px 16px;margin-top:14px}
+.rpt-bars{margin:8px 0}
+.rpt-bar-row{display:grid;grid-template-columns:210px 1fr 44px;align-items:center;gap:12px;margin-bottom:10px}
+.rpt-bar-label{font-weight:700;color:var(--navy)}
+.rpt-bar-label small{color:var(--mut);font-weight:400}
+.rpt-bar-track{position:relative;background:#e8edf5;border-radius:7px;height:20px}
+.rpt-bar-track i{display:block;height:100%;border-radius:7px}
+.rpt-bar-track em{position:absolute;top:-4px;bottom:-4px;width:3px;background:var(--gold);transform:translateX(50%)}
+.rpt-bar-score{font-size:19px;color:var(--navy);text-align:center}
+.rpt-note{color:var(--mut);font-size:13.5px}
+.rpt-dist{display:grid;grid-template-columns:repeat(6,1fr);gap:14px;border-bottom:2px solid #dde3ec;padding:0 10px}
+.rpt-dist-col{text-align:center}
+.rpt-dist-col strong{display:block;color:var(--navy);font-size:18px}
+.rpt-dist-wrap{display:flex;align-items:flex-end;justify-content:center;height:132px}
+.rpt-dist-bar{display:block;width:56px;min-height:3px;background:linear-gradient(180deg,#1e6b9a,var(--navy));border-radius:6px 6px 0 0}
+.rpt-dist-col small{display:block;color:var(--mut);font-weight:700;padding:5px 0}
+.rpt-domain{border:1px solid #dde3ec;border-radius:12px;padding:16px 20px;margin-bottom:14px;break-inside:avoid}
+.rpt-domain-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.rpt-domain-head h3{margin:0;color:var(--navy);font-size:19px}
+.rpt-domain-score{border:2px solid var(--navy);color:var(--navy);font-weight:800;border-radius:999px;padding:2px 14px}
+.rpt-two{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+.rpt-two h4{margin:8px 0 4px;color:var(--navy)}
+.rpt-two ul{margin:0;padding-inline-start:20px}
+.rpt-table{width:100%;border-collapse:collapse;font-size:14px}
+.rpt-table th{background:var(--navy);color:#fff;padding:9px 8px;text-align:right}
+.rpt-table td{border-bottom:1px solid #e3e8f0;padding:8px;vertical-align:top}
+.rpt-table tr:nth-child(even) td{background:#f7f9fc}
+.rpt-table small{color:var(--mut)}
+.rpt-table-small{font-size:11.5px}
+.rpt-table-priorities{font-size:12.5px}
+.rpt-table-priorities td{padding:6px}
+.rpt-phase{border-inline-start:4px solid var(--gold);background:#fbf9f3;border-radius:10px;padding:12px 18px;margin-bottom:14px;break-inside:avoid}
+.rpt-phase h3{margin:0 0 6px;color:var(--navy)}
+.rpt-method li{margin-bottom:8px}
+@media (max-width:760px){.rpt-kpis{grid-template-columns:repeat(2,1fr)}.rpt-two{grid-template-columns:1fr}.rpt-bar-row{grid-template-columns:130px 1fr 38px}.rpt-page{padding:22px 18px}.rpt-cover h1{font-size:30px}}
+@page{size:A4;margin:16mm 14mm 18mm;@top-center{content:'شركة VANTAGE 360 — تقرير مستوى تميز المدارس';font-family:Tahoma,sans-serif;font-size:10px;color:#5a6a82}@bottom-center{content:'صفحة ' counter(page) ' من ' counter(pages);font-family:Tahoma,sans-serif;font-size:10px;color:#5a6a82}}
+@media print{
+  body{background:#fff}
+  header,footer,nav,.noprint{display:none!important}
+  main{max-width:none;margin:0;padding:0}
+  body.printing-report #app>*:not(#reportBox){display:none!important}
+  .rpt-page{border:0;border-radius:0;padding:0;margin:0;break-after:page}
+  .rpt-page:last-child{break-after:auto}
+  .rpt-cover{min-height:240mm;padding:26px 30px;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .rpt *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .rpt-table thead{display:table-header-group}
+  .rpt-table tr{break-inside:avoid}
+}
