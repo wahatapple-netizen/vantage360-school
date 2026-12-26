@@ -9,6 +9,18 @@ export const METHODOLOGY_VERSION =
 
 export const levelScore = (level) => ((level - 1) / 5) * 100;
 
+// Overall band names restored 2026-12-26 at the owner's decision; naming
+// only — thresholds unchanged. A breached danger gate never grants a band.
+export function bandForOverall(overall, dangerGate = false) {
+  if (overall === null || overall === undefined) return null;
+  if (dangerGate) return 'مقيّد ببوابة خطر — لا يُمنح مستوى تميز مرتفع، وتُنصح المدرسة من خارج الخدمة بخدمة التحليل والإنقاذ';
+  if (overall >= 85) return 'المدرسة الرائدة';
+  if (overall >= 70) return 'التميز';
+  if (overall >= 55) return 'متقن';
+  if (overall >= 40) return 'ممارس';
+  return 'بداية الطريق';
+}
+
 // Safety/compliance indicators whose collapse (level 1) breaches the danger
 // gate by itself, without relying on the assessor remembering a manual flag.
 // Mirrors the EDUVANTAGE safety gate (>5 incidents/1000) as a floor, so a
@@ -62,10 +74,7 @@ export function scoreAssessment(indicators, entries) {
       .map((i) => `${i.c}: بوابة خطر مؤكدة من المقيّم (${i.n})`),
   ];
   const dangerGate = dangerCauses.length > 0;
-  const band = overall === null ? null
-    : dangerGate ? 'مقيّد ببوابة خطر — لا يُمنح مستوى تميز مرتفع، وتُنصح المدرسة من خارج الخدمة بخدمة التحليل والإنقاذ'
-    : overall >= 85 ? 'تميز متقدم' : overall >= 70 ? 'تميز راسخ' : overall >= 55 ? 'نضج متنامٍ'
-    : overall >= 40 ? 'نضج تأسيسي' : 'بداية الطريق';
+  const band = bandForOverall(overall, dangerGate);
 
   // SS-01-04 (external benchmark) is capped at level 4 until a named
   // national/international reference is documented in the evidence (DR-12).
