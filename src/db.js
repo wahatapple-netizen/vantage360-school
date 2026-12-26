@@ -1,5 +1,7 @@
 // Supabase REST data layer for the separate vantage360 schema.
 // Falls back to browser-local pilot storage when no project is configured.
+import { sessionFromAuth } from './session.js';
+
 let config = null;
 export async function loadConfig() {
   if (config) return config;
@@ -27,7 +29,9 @@ async function rest(path, { method = 'GET', body, token, prefer } = {}) {
   if (!r.ok) {
     let detail = '';
     try { const j = await r.json(); detail = j.message || j.hint || ''; } catch {}
-    throw new Error(`تعذر الاتصال بقاعدة البيانات (${r.status})${detail ? ': ' + detail : ''}`);
+    const err = new Error(`تعذر الاتصال بقاعدة البيانات (${r.status})${detail ? ': ' + detail : ''}`);
+    err.status = r.status;
+    throw err;
   }
   return r.status === 204 ? null : r.json();
 }
@@ -39,8 +43,24 @@ export async function signInRemote(email, password) {
     body: JSON.stringify({ email, password }),
   });
   if (!r.ok) throw new Error('بيانات الدخول غير صحيحة. تحقق من البريد وكلمة المرور.');
-  const s = await r.json();
-  return { email, token: s.access_token, userId: s.user?.id };
+  return sessionFromAuth(email, await r.json());
+}
+
+// Exchange the saved refresh token for a fresh session (access + refresh
+// token + expiry). Throws on any failure; callers turn that into the
+// Arabic re-login state without touching local data.
+export async function refreshSession(refreshToken) {
+  const r = await fetch(`${config.supabaseUrl}/auth/v1/token?grant_type=refresh_token`, {
+    method: 'POST',
+    headers: { apikey: config.supabaseAnonKey, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ refresh_token: refreshToken }),
+  });
+  if (!r.ok) {
+    const err = new Error('تعذر تجديد الجلسة.');
+    err.status = r.status;
+    throw err;
+  }
+  return sessionFromAuth(null, await r.json());
 }
 
 export async function requestPasswordRecovery(email) {

@@ -1,6 +1,7 @@
 import { DOMAINS, INDICATORS } from './data.js';
 import { scoreAssessment, METHODOLOGY_VERSION } from './scoring.js';
-import { loadConfig, isConfigured, signInRemote, requestPasswordRecovery, db } from './db.js';
+import { loadConfig, isConfigured, signInRemote, refreshSession, requestPasswordRecovery, db } from './db.js';
+import { withAuthRetry, isSessionExpiring, SESSION_EXPIRED_MESSAGE } from './session.js';
 import { entryCount as syncEntryCount, richestLocal, planUpload, syncStateAfter } from './syncState.js';
 import { groupUndocumented, buildProposals, validateProposals, applyProposals, domainEvidenceSession, fillDomainEvidence, validateDomainEvidence } from './bulkDoc.js';
 
@@ -12,12 +13,41 @@ const store = {
 };
 let user = store.get('user', null);
 let view = { name: 'home' };
+let sessionNotice = null;
+
+// Expired/unrefreshable session: return to the login page with a clear
+// Arabic notice. Local schools/assessments/backup are never touched, so
+// after signing in again the upload card comes back with the same data.
+function expireSession() {
+  backupLocal();
+  sessionNotice = SESSION_EXPIRED_MESSAGE;
+  user = null;
+  store.set('user', null);
+  view = { name: 'home' };
+  render();
+}
+// Every database call goes through here: refresh before the request when
+// the JWT is expiring, refresh once + retry once on a 401, persist the
+// renewed session, and surface an unrefreshable session as re-login.
+async function dbCall(fn) {
+  try {
+    const { session, result } = await withAuthRetry(user, (s) => fn(s.token), async (rt) => {
+      const renewed = await refreshSession(rt);
+      return { ...renewed, email: renewed.email || user.email, userId: renewed.userId || user.userId };
+    });
+    if (session !== user) { user = session; store.set('user', user); }
+    return result;
+  } catch (err) {
+    if (err.code === 'SESSION_EXPIRED') expireSession();
+    throw err;
+  }
+}
 
 function audit(action, detail) {
   const log = store.get('audit', []);
   log.unshift({ at: new Date().toISOString(), actor: user?.email || '—', action, detail });
   store.set('audit', log);
-  if (isConfigured() && user?.token) db.insertAudit(user.token, user.userId || null, action, detail).catch(() => {});
+  if (isConfigured() && user?.token) dbCall((token) => db.insertAudit(token, user.userId || null, action, detail)).catch(() => {});
 }
 function nav() {
   $('#nav').innerHTML = user
@@ -57,10 +87,10 @@ function auditLevels() {
   return levels;
 }
 async function fetchRemote() {
-  const [schools, assessments] = await Promise.all([db.listSchools(user.token), db.listAssessments(user.token)]);
+  const [schools, assessments] = await Promise.all([dbCall((t) => db.listSchools(t)), dbCall((t) => db.listAssessments(t))]);
   const withEntries = [];
   for (const a of assessments) {
-    const rows = await db.listEntries(user.token, a.id);
+    const rows = await dbCall((t) => db.listEntries(t, a.id));
     const entries = {};
     for (const e of rows) entries[e.indicator_code] = { level: e.level ?? undefined, evidence: e.evidence || '', judgment: e.judgment || '', dangerGate: e.danger_gate };
     withEntries.push({ id: a.id, schoolId: a.school_id, date: (a.created_at || '').slice(0, 10), entries });
@@ -83,7 +113,7 @@ async function uploadLocal() {
   const plan = planUpload(local, remote);
   const schoolMap = { ...plan.schoolMap };
   for (const s of plan.schoolsToCreate) {
-    const row = await db.createSchool(user.token, { id: s.id, name: s.name, city: s.city || null, students: s.students ? Number(s.students) : null });
+    const row = await dbCall((t) => db.createSchool(t, { id: s.id, name: s.name, city: s.city || null, students: s.students ? Number(s.students) : null }));
     schoolMap[s.id] = row.id;
   }
   const assessmentMap = {};
@@ -91,7 +121,7 @@ async function uploadLocal() {
     const existing = remote.assessments.find((r) => r.id === a.id);
     if (existing) { assessmentMap[a.id] = existing.id; continue; }
     if (!plan.assessmentsToCreate.includes(a)) continue;
-    const row = await db.createAssessment(user.token, { id: a.id, school_id: schoolMap[a.schoolId], assessor: user.userId, methodology_version: 'v1' });
+    const row = await dbCall((t) => db.createAssessment(t, { id: a.id, school_id: schoolMap[a.schoolId], assessor: user.userId, methodology_version: 'v1' }));
     assessmentMap[a.id] = row.id;
   }
   for (const a of local.assessments) {
@@ -99,7 +129,7 @@ async function uploadLocal() {
     if (!target) continue;
     for (const [code, e] of Object.entries(a.entries || {}))
       if (e.level || e.evidence || e.judgment)
-        await db.upsertEntry(user.token, { assessment_id: target, indicator_code: code, level: e.level ?? null, evidence: e.evidence || null, judgment: e.judgment || null, danger_gate: Boolean(e.dangerGate) });
+        await dbCall((t) => db.upsertEntry(t, { assessment_id: target, indicator_code: code, level: e.level ?? null, evidence: e.evidence || null, judgment: e.judgment || null, danger_gate: Boolean(e.dangerGate) }));
   }
   const verified = await fetchRemote();
   const check = planUpload(local, verified);
@@ -138,7 +168,7 @@ async function syncFromDb() {
 }
 
 function renderLogin() {
-  $('#app').innerHTML = `<section class="card">
+  $('#app').innerHTML = `${sessionNotice ? `<section class="card warn"><h2>${esc(sessionNotice)}</h2><p>بياناتك المحلية ونسختها الاحتياطية محفوظة في هذا المتصفح؛ بعد الدخول ستعود بطاقة رفعها إلى القاعدة.</p></section>` : ''}<section class="card">
     <h1>دخول فريق التقييم</h1>
     <p class="muted">الحسابات بدعوة من مدير المنصة فقط؛ لا يوجد تسجيل ذاتي. خدمة تقييم تميز مستقلة عن خدمة التحليل والإنقاذ.</p>
     <form id="login"><label>البريد</label><input name="email" type="email" required>
@@ -159,7 +189,7 @@ function renderLogin() {
   $('#login').onsubmit = async (e) => {
     e.preventDefault();
     const f = new FormData(e.target);
-    try { user = await signIn(f.get('email'), f.get('password')); store.set('user', user); audit('تسجيل دخول', user.pilot ? 'وضع تجريبي' : 'Supabase'); await syncFromDb().catch(() => {}); render(); } // failure shown as banner via syncStatus
+    try { user = await signIn(f.get('email'), f.get('password')); sessionNotice = null; store.set('user', user); audit('تسجيل دخول', user.pilot ? 'وضع تجريبي' : 'Supabase'); await syncFromDb().catch(() => {}); render(); } // failure shown as banner via syncStatus
     catch (err) { $('#err').textContent = err.message; }
   };
 }
@@ -172,7 +202,9 @@ function renderHome() {
   const plan = user?.token ? (pendingPlan || planUpload(local, syncStatus?.state === 'synced' ? { schools, assessments } : null)) : null;
   const showImport = Boolean(user?.token && plan?.needsUpload);
   const showAuditRestore = !showImport && auditCount && entryCount(assessments) === 0 && assessments.length;
-  const syncBanner = !user?.token ? ''
+  const sessionDead = Boolean(user?.token && isSessionExpiring(user) && !user.refreshToken);
+  const syncBanner = sessionDead ? `<section class="card warn"><h2>${esc(SESSION_EXPIRED_MESSAGE)}</h2><p>جلستك المحفوظة قديمة ولا يمكن تجديدها تلقائياً. سجّل الدخول مجدداً ولن تُمس بياناتك المحلية أو نسختها الاحتياطية، وستعود بطاقة الرفع بعد الدخول.</p><button id="relogin">تسجيل الدخول مجدداً</button></section>`
+    : !user?.token ? ''
     : syncStatus?.state === 'error' ? `<section class="card warn"><h2>تعذرت المزامنة مع قاعدة البيانات</h2><p>${esc(syncStatus.message)}</p></section>`
     : syncStatus?.state === 'synced' && !showImport ? `<section class="card"><p>حالة الحفظ: <strong>محفوظ في القاعدة</strong></p></section>` : '';
   $('#app').innerHTML = `
@@ -194,8 +226,10 @@ function renderHome() {
         اكتمال ${r.completeness}% ${r.overall !== null ? '· مستوى التميز ' + r.overall : ''} ${r.band ? '· ' + esc(r.band) : ''}</p>`;
     }).join('')}
   </section>`).join('') || '<section class="card">لا مؤسسات بعد.</section>'}`;
+  const relogin = $('#relogin');
+  if (relogin) relogin.onclick = () => expireSession();
   const imp = $('#importLocal');
-  if (imp) imp.onclick = async () => { imp.disabled = true; $('#importState').textContent = 'جارٍ الرفع والتحقق…'; try { await uploadLocal(); render(); } catch (err) { imp.disabled = false; setSyncStatus(syncStateAfter({ ok: false, error: err })); $('#importState').textContent = 'تعذر الرفع: ' + err.message + ' — بياناتك المحلية محفوظة في هذا المتصفح.'; } };
+  if (imp) imp.onclick = async () => { imp.disabled = true; $('#importState').textContent = 'جارٍ الرفع والتحقق…'; try { await uploadLocal(); render(); } catch (err) { if (!user) return; imp.disabled = false; setSyncStatus(syncStateAfter({ ok: false, error: err })); $('#importState').textContent = 'تعذر الرفع: ' + err.message + ' — بياناتك المحلية محفوظة في هذا المتصفح.'; } };
   const rst = $('#restoreAudit');
   if (rst) rst.onclick = async () => {
     rst.disabled = true; $('#importState').textContent = 'جارٍ الاستعادة…';
@@ -203,7 +237,7 @@ function renderHome() {
       const a = assessments[assessments.length - 1];
       for (const [code, level] of Object.entries(auditLevels())) {
         a.entries[code] = { ...(a.entries[code] || {}), level };
-        if (isConfigured() && user?.token) await db.upsertEntry(user.token, { assessment_id: a.id, indicator_code: code, level, evidence: a.entries[code].evidence || null, judgment: a.entries[code].judgment || null, danger_gate: Boolean(a.entries[code].dangerGate) });
+        if (isConfigured() && user?.token) await dbCall((t) => db.upsertEntry(t, { assessment_id: a.id, indicator_code: code, level, evidence: a.entries[code].evidence || null, judgment: a.entries[code].judgment || null, danger_gate: Boolean(a.entries[code].dangerGate) }));
       }
       store.set('assessments', assessments); audit('استعادة مستويات من سجل التدقيق', a.id);
       view = { name: 'assessment', id: a.id }; render();
@@ -214,7 +248,7 @@ function renderHome() {
     let school = { id: crypto.randomUUID(), name: f.get('name'), city: f.get('city'), students: f.get('students') || null };
     if (isConfigured() && user?.token) {
       try {
-        const row = await db.createSchool(user.token, { id: school.id, name: school.name, city: school.city, students: school.students ? Number(school.students) : null });
+        const row = await dbCall((t) => db.createSchool(t, { id: school.id, name: school.name, city: school.city, students: school.students ? Number(school.students) : null }));
         school = { id: row.id, name: row.name, city: row.city, students: row.students };
       } catch (err) { setSyncStatus(syncStateAfter({ ok: false, error: err })); pendingPlan = null; }
     }
@@ -225,7 +259,7 @@ function renderHome() {
     let a = { id: crypto.randomUUID(), schoolId: b.dataset.new, date: new Date().toISOString().slice(0, 10), entries: {} };
     if (isConfigured() && user?.token) {
       try {
-        const row = await db.createAssessment(user.token, { id: a.id, school_id: a.schoolId, assessor: user.userId, methodology_version: 'v1' });
+        const row = await dbCall((t) => db.createAssessment(t, { id: a.id, school_id: a.schoolId, assessor: user.userId, methodology_version: 'v1' }));
         a = { ...a, id: row.id };
       } catch (err) { setSyncStatus(syncStateAfter({ ok: false, error: err })); pendingPlan = null; }
     }
@@ -292,7 +326,7 @@ function renderAssessment(id) {
     saveTimer = setTimeout(() => {
       if (isConfigured() && user?.token) {
         const e2 = a.entries[c];
-        db.upsertEntry(user.token, { assessment_id: a.id, indicator_code: c, level: e2.level ?? null, evidence: e2.evidence || null, judgment: e2.judgment || null, danger_gate: Boolean(e2.dangerGate) })
+        dbCall((t) => db.upsertEntry(t, { assessment_id: a.id, indicator_code: c, level: e2.level ?? null, evidence: e2.evidence || null, judgment: e2.judgment || null, danger_gate: Boolean(e2.dangerGate) }))
           .catch((err) => { backupLocal(); const el = $('#saveState'); if (el) el.textContent = 'حُفظ محلياً؛ تعذر الحفظ في القاعدة: ' + err.message; });
       }
     }, 600);
@@ -410,7 +444,7 @@ function renderAssessment(id) {
         for (const p of ready) {
           const e2 = a.entries[p.code];
           try {
-            await db.upsertEntry(user.token, { assessment_id: a.id, indicator_code: p.code, level: e2.level ?? null, evidence: p.evidence, judgment: p.judgment, danger_gate: Boolean(e2.dangerGate) });
+            await dbCall((t) => db.upsertEntry(t, { assessment_id: a.id, indicator_code: p.code, level: e2.level ?? null, evidence: p.evidence, judgment: p.judgment, danger_gate: Boolean(e2.dangerGate) }));
           } catch (err) { dbError = err.message; break; }
         }
       }
