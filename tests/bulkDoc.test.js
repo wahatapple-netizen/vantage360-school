@@ -48,3 +48,57 @@ test('applying proposals completes documentation and unblocks report only when a
   assert.equal(next['A-1'].level, 3);
   assert.equal(scoreAssessment(inds, next).reportable, true);
 });
+
+import { domainEvidenceSession, fillDomainEvidence, validateDomainEvidence, DOMAIN_EVIDENCE_TEMPLATE } from '../src/bulkDoc.js';
+import { DOMAINS, INDICATORS } from '../src/data.js';
+
+test('domain session orders eight domains by weight, student results first', () => {
+  const entries = {};
+  for (const i of INDICATORS) entries[i.c] = { level: 3 };
+  const s = domainEvidenceSession(DOMAINS, INDICATORS, entries);
+  assert.equal(s.length, 8);
+  assert.equal(s[0].domain, 'SS');
+  assert.equal(s[0].weight, 20);
+  assert.equal(s[0].count, 20);
+  assert.deepEqual(s.map((x) => x.weight), [20, 15, 15, 15, 10, 10, 10, 5]);
+  assert.ok(s.every((x) => x.hint && x.template.includes('[اسم المستند/السجل]')));
+});
+
+test('domain fill touches only empty evidence of selected indicators in that domain', () => {
+  const items = [
+    { code: 'SS-1', evidence: '' },
+    { code: 'SS-2', evidence: 'دليل موجود' },
+    { code: 'SS-3', evidence: '' },
+    { code: 'LG-1', evidence: '' },
+  ];
+  const out = fillDomainEvidence(items, ['SS-1', 'SS-2', 'SS-3'], ['SS-1', 'SS-2', 'LG-1'], 'دليل المجال');
+  assert.equal(out[0].evidence, 'دليل المجال');
+  assert.equal(out[1].evidence, 'دليل موجود');
+  assert.equal(out[2].evidence, ''); // deselected
+  assert.equal(out[3].evidence, ''); // other domain
+});
+
+test('unfilled brackets and missing domain confirmation block application', () => {
+  assert.equal(validateDomainEvidence(DOMAIN_EVIDENCE_TEMPLATE, true).ok, false);
+  assert.equal(validateDomainEvidence('اطلعت على كشف النتائج بتاريخ 1/12 عن فصل، ووجدت 92%', false).ok, false);
+  assert.equal(validateDomainEvidence('اطلعت على كشف النتائج بتاريخ 1/12 عن فصل، ووجدت 92%', true).ok, true);
+  const p = [{ code: 'SS-1', domain: 'SS', judgment: 'حكم', evidence: DOMAIN_EVIDENCE_TEMPLATE }];
+  assert.deepEqual(validateProposals(p, { domainEvidence: { SS: { text: DOMAIN_EVIDENCE_TEMPLATE, confirmed: true } } }).incomplete, ['SS-1']);
+  const filled = [{ code: 'SS-1', domain: 'SS', judgment: 'حكم', evidence: 'دليل فعلي موثق' }];
+  assert.deepEqual(validateProposals(filled, { domainEvidence: { SS: { text: 'دليل فعلي موثق', confirmed: false } } }).incomplete, ['SS-1']);
+  assert.equal(validateProposals(filled, { domainEvidence: { SS: { text: 'دليل فعلي موثق', confirmed: true } } }).ready.length, 1);
+  const empty = [{ code: 'SS-1', domain: 'SS', judgment: 'حكم', evidence: '' }];
+  assert.deepEqual(validateProposals(empty, { domainEvidence: { SS: { text: 'دليل فعلي موثق', confirmed: false } } }).incomplete, ['SS-1']);
+});
+
+test('domain evidence application never changes levels', () => {
+  const entries = { 'A-1': { level: 2, dangerGate: true }, 'B-1': { level: 6 } };
+  const proposals = buildProposals(inds, entries);
+  const { ready } = validateProposals(proposals, {
+    domainEvidence: { A: { text: 'دليل أ موثق', confirmed: true }, B: { text: 'دليل ب موثق', confirmed: true } },
+  });
+  const next = applyProposals(entries, ready);
+  assert.equal(next['A-1'].level, 2);
+  assert.equal(next['A-1'].dangerGate, true);
+  assert.equal(next['B-1'].level, 6);
+});
