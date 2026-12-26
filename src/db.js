@@ -3,11 +3,36 @@
 import { sessionFromAuth } from './session.js';
 
 let config = null;
+
+// Read a response body as text first, then parse JSON only when there is
+// a body. PostgREST answers successful writes with Prefer: return=minimal
+// as 201/204 with an EMPTY body, and errors can be empty too; calling
+// r.json() on either throws "Unexpected end of JSON input" and masks the
+// real outcome. Empty/malformed body => null, never a JSON crash.
+export async function readJsonResponse(r) {
+  const text = await r.text();
+  if (!text || !text.trim()) return null;
+  try { return JSON.parse(text); } catch { return null; }
+}
+
+// Turn a REST response into data or an Arabic error carrying the HTTP
+// status and the server's reason when it sent one.
+export async function handleRestResponse(r) {
+  const data = await readJsonResponse(r);
+  if (!r.ok) {
+    const detail = data?.message || data?.hint || data?.details || data?.error || '';
+    const err = new Error(`تعذر الاتصال بقاعدة البيانات (${r.status})${detail ? ': ' + detail : ''}`);
+    err.status = r.status;
+    throw err;
+  }
+  return data;
+}
+
 export async function loadConfig() {
   if (config) return config;
   try {
     const r = await fetch('/api/config');
-    config = r.ok ? await r.json() : {};
+    config = r.ok ? (await readJsonResponse(r)) || {} : {};
   } catch { config = {}; }
   return config;
 }
@@ -26,14 +51,7 @@ async function rest(path, { method = 'GET', body, token, prefer } = {}) {
     },
     body: body ? JSON.stringify(body) : undefined,
   });
-  if (!r.ok) {
-    let detail = '';
-    try { const j = await r.json(); detail = j.message || j.hint || ''; } catch {}
-    const err = new Error(`تعذر الاتصال بقاعدة البيانات (${r.status})${detail ? ': ' + detail : ''}`);
-    err.status = r.status;
-    throw err;
-  }
-  return r.status === 204 ? null : r.json();
+  return handleRestResponse(r);
 }
 
 export async function signInRemote(email, password) {
@@ -43,7 +61,9 @@ export async function signInRemote(email, password) {
     body: JSON.stringify({ email, password }),
   });
   if (!r.ok) throw new Error('بيانات الدخول غير صحيحة. تحقق من البريد وكلمة المرور.');
-  return sessionFromAuth(email, await r.json());
+  const data = await readJsonResponse(r);
+  if (!data) throw new Error('بيانات الدخول غير صحيحة. تحقق من البريد وكلمة المرور.');
+  return sessionFromAuth(email, data);
 }
 
 // Exchange the saved refresh token for a fresh session (access + refresh
@@ -60,7 +80,9 @@ export async function refreshSession(refreshToken) {
     err.status = r.status;
     throw err;
   }
-  return sessionFromAuth(null, await r.json());
+  const data = await readJsonResponse(r);
+  if (!data) { const err = new Error('تعذر تجديد الجلسة.'); err.status = r.status; throw err; }
+  return sessionFromAuth(null, data);
 }
 
 export async function requestPasswordRecovery(email) {
@@ -74,9 +96,9 @@ export async function requestPasswordRecovery(email) {
 
 export const db = {
   listSchools: (token) => rest('schools?select=*&order=created_at', { token }),
-  createSchool: (token, school) => rest('schools', { method: 'POST', token, body: school, prefer: 'return=representation' }).then((r) => r[0]),
+  createSchool: (token, school) => rest('schools', { method: 'POST', token, body: school, prefer: 'return=representation' }).then((r) => r?.[0] || school),
   listAssessments: (token) => rest('assessments?select=*&order=created_at', { token }),
-  createAssessment: (token, a) => rest('assessments', { method: 'POST', token, body: a, prefer: 'return=representation' }).then((r) => r[0]),
+  createAssessment: (token, a) => rest('assessments', { method: 'POST', token, body: a, prefer: 'return=representation' }).then((r) => r?.[0] || a),
   listEntries: (token, assessmentId) => rest(`entries?select=*&assessment_id=eq.${assessmentId}`, { token }),
   upsertEntry: (token, entry) => rest('entries?on_conflict=assessment_id,indicator_code', {
     method: 'POST', token, body: entry, prefer: 'resolution=merge-duplicates,return=minimal',
