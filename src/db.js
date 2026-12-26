@@ -24,7 +24,11 @@ async function rest(path, { method = 'GET', body, token, prefer } = {}) {
     },
     body: body ? JSON.stringify(body) : undefined,
   });
-  if (!r.ok) throw new Error(`تعذر الاتصال بقاعدة البيانات (${r.status})`);
+  if (!r.ok) {
+    let detail = '';
+    try { const j = await r.json(); detail = j.message || j.hint || ''; } catch {}
+    throw new Error(`تعذر الاتصال بقاعدة البيانات (${r.status})${detail ? ': ' + detail : ''}`);
+  }
   return r.status === 204 ? null : r.json();
 }
 
