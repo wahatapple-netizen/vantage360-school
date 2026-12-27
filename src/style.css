@@ -132,25 +132,29 @@ footer{text-align:center;color:#5a6a82;padding:20px;font-size:13px}
 .cert{--brand:#045340;--deep:#033d2f;--mint:#eef6f2;--beige:#c8b48a;font-family:'IBM Plex Sans Arabic',system-ui,'Segoe UI',Tahoma,sans-serif;color:#17352a}
 .cert-page{position:relative;background:linear-gradient(180deg,#fbfdfc,#eef6f2);border:2px solid #b9c9c0;border-radius:16px;padding:28px 44px;margin-bottom:18px;overflow:hidden;text-align:center}
 .cert-watermark{position:absolute;inset:0;margin:auto;height:88%;opacity:.07;pointer-events:none}
-.cert-inner{position:relative}
-.cert-logo{height:104px;width:auto}
-.cert-org{color:#3d5a4d;margin:6px 0 0;font-size:15px}
-.cert-title{color:var(--brand);font-size:38px;margin:14px 0 4px}
+.cert-inner{position:relative;text-align:center}
+.cert-logo{height:104px;width:auto;display:block;margin:0 auto}
+.cert-org{color:#3d5a4d;margin:6px auto 0;font-size:15px;text-align:center}
+.cert-title{color:var(--brand);font-size:38px;margin:14px auto 4px;text-align:center}
 .cert-title::after{content:'';display:block;width:120px;height:3px;background:var(--beige);margin:10px auto 0;border-radius:2px}
-.cert-line{margin:14px 0 0;font-size:17px}
-.cert-school{color:var(--brand);font-size:34px;font-weight:800;line-height:1.55;margin:10px auto 14px;padding:2px 12px 6px;max-width:96%;overflow-wrap:break-word;text-wrap:balance}
+.cert-line{margin:14px auto 0;font-size:17px;text-align:center}
+/* Every block below the school name is explicitly centered (owner
+   observation 2026-12-27: body/meta/legal/sign looked right-shifted in
+   RTL). Do not rely on inheritance from .cert-page alone. */
+.cert-school{color:var(--brand);font-size:34px;font-weight:800;line-height:1.55;margin:10px auto 14px;padding:2px 12px 6px;max-width:96%;overflow-wrap:break-word;text-wrap:balance;text-align:center}
 .cert-school-long{font-size:27px;line-height:1.6}
 .cert-school-xlong{font-size:22px;line-height:1.65}
-.cert-body{font-size:17px;line-height:1.9;max-width:92%;margin:14px auto 8px}
-.cert-meta{display:flex;justify-content:center;gap:56px;flex-wrap:wrap;margin:20px 0 6px}
-.cert-meta small{display:block;color:#5a7267;font-weight:700}
-.cert-meta strong{color:var(--brand);font-size:17px}
-.cert-legal{font-size:14.5px;line-height:1.8;color:#33473d;border-top:1px solid #cfe0d6;padding-top:12px;max-width:94%;margin:16px auto 0}
-.cert-sign{display:flex;justify-content:space-between;align-items:flex-end;gap:40px;margin-top:26px;padding:0 30px}
-.cert-sign small{color:#5a7267;font-weight:700}
-.cert-seal{display:inline-flex;align-items:center;justify-content:center;width:86px;height:86px;border:2.5px solid var(--brand);border-radius:50%;color:var(--brand);font-weight:800;font-size:14px;line-height:1.25;transform:rotate(-8deg);background:rgba(255,255,255,.55)}
-.cert-sign>div{display:flex;flex-direction:column;align-items:center;gap:6px}
-.cert-sign-line{flex:1;border-bottom:1.5px solid #7d968a;padding-bottom:26px;max-width:240px}
+.cert-body{font-size:17px;line-height:1.9;margin:14px 0 8px;padding:0 7%;text-align:center;text-wrap:balance}
+.cert-meta{display:table;width:100%;margin:20px 0 6px;padding:0 4%;text-align:center}
+.cert-meta>div{display:table-cell;width:33.33%;padding:0 12px;vertical-align:top;text-align:center}
+.cert-meta small{display:block;color:#5a7267;font-weight:700;text-align:center}
+.cert-meta strong{color:var(--brand);font-size:17px;text-align:center}
+.cert-legal{font-size:14.5px;line-height:1.8;color:#33473d;border-top:1px solid #cfe0d6;margin:16px 0 0;padding:12px 6% 0;text-align:center;text-wrap:balance}
+.cert-sign{display:table;direction:ltr;width:100%;margin:26px 0 0;padding:0 4%;text-align:center}
+.cert-sign small{display:block;color:#5a7267;font-weight:700;text-align:center}
+.cert-seal{display:inline-block;width:86px;height:86px;padding-top:24px;border:2.5px solid var(--brand);border-radius:50%;color:var(--brand);font-weight:800;font-size:14px;line-height:1.25;transform:rotate(-8deg);background:rgba(255,255,255,.55);text-align:center}
+.cert-sign>div{direction:rtl;display:table-cell;width:33.33%;padding:0 16px;vertical-align:bottom;text-align:center}
+.cert-sign-line small{display:block;border-bottom:1.5px solid #7d968a;padding:0 0 8px;margin-top:34px;text-align:center}
 .cert-draft{text-align:right}
 .cert-draft h1{color:var(--brand)}
 .cert-draft .cert-logo{height:80px}

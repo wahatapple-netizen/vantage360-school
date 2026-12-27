@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { DOMAINS, INDICATORS } from '../src/data.js';
 import { awardBand, confidenceOf, scoreAssessment, validUntil } from '../src/scoring.js';
 import { buildCertificate, buildReport, certificateNumber, certSchoolClass } from '../src/report.js';
+import { readFileSync } from 'node:fs';
 
 const CONFIRMED = { declaration: { confirmed: true } };
 // Entries at a level per domain, evidence varied and specific.
@@ -104,6 +105,17 @@ test('certificate: granted with safe wording, number, validity, logo; draft othe
   });
   assert.ok(draft.includes('مسودة غير ممنوحة'));
   assert.ok(draft.includes('لم يؤكد المقيّم'));
+});
+
+test('certificate: every block below the school name is explicitly centered', () => {
+  const css = readFileSync(new URL('../src/style.css', import.meta.url), 'utf8');
+  for (const sel of ['.cert-inner', '.cert-body', '.cert-meta', '.cert-legal', '.cert-sign']) {
+    const rule = css.match(new RegExp(`\\${sel}\\{[^}]*\\}`))?.[0] || '';
+    assert.ok(rule.includes('text-align:center'), `${sel} not centered: ${rule}`);
+  }
+  // Meta and signatures use equal table columns so RTL order cannot shift them.
+  assert.ok(css.includes('.cert-meta>div{display:table-cell;width:33.33%'));
+  assert.ok(css.includes('.cert-sign>div{direction:rtl;display:table-cell;width:33.33%'));
 });
 
 test('report shows awarded band, downgrade reason, confidence, validity, logo', () => {
