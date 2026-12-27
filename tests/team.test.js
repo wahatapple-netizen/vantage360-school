@@ -107,3 +107,18 @@ test('send package: ready message, no claim of sending', () => {
   assert.ok(pkg.body.includes('60'));
   assert.ok(pkg.mailto.startsWith('mailto:info%40school.sa'));
 });
+
+test('send package: partial choice only, unchosen never leaks', () => {
+  const pkg = buildClientPackage({
+    school: schools[0], profile, items: ['requirements', 'requirements'],
+    portalLink: 'https://x/#portal=secret', result: { overall: 60, band: 'متقن' },
+  });
+  assert.deepEqual(pkg.items, ['requirements']);
+  for (const leak of ['تقرير مستوى التميز', 'شهادة المستوى', 'رابط بوابة',
+    'اتفاقية العمل', 'خطة رفع', 'secret', '60 من 100', 'متقن'])
+    assert.ok(!pkg.subject.includes(leak) && !pkg.body.includes(leak), leak);
+  assert.ok(pkg.body.includes('قائمة متطلبات التقييم'));
+  const empty = buildClientPackage({ school: schools[0], profile, items: [] });
+  assert.deepEqual(empty.items, []);
+  assert.ok(!empty.body.includes('تقرير مستوى التميز'));
+});
