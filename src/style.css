@@ -89,7 +89,11 @@ footer{text-align:center;color:#5a6a82;padding:20px;font-size:13px}
 .rpt-table td{border-bottom:1px solid #e3e8f0;padding:8px;vertical-align:top}
 .rpt-table tr:nth-child(even) td{background:#f7f9fc}
 .rpt-table small{color:var(--mut)}
-.rpt-table-small{font-size:11.5px}
+.rpt-table-small{font-size:9.5px;line-height:1.35}
+.rpt-table-small th{padding:4px 5px}
+.rpt-table-small td{padding:3px 5px}
+.rpt-appendix-indicators{line-height:1.35}
+.rpt-appendix-domain{font-size:15px;margin:14px 0 6px;break-after:avoid}
 .rpt-table-priorities{font-size:12.5px}
 .rpt-table-priorities td{padding:6px}
 .rpt-phase{border-inline-start:4px solid var(--gold);background:#fbf9f3;border-radius:10px;padding:12px 18px;margin-bottom:14px;break-inside:avoid}
@@ -101,11 +105,19 @@ footer{text-align:center;color:#5a6a82;padding:20px;font-size:13px}
   body{background:#fff}
   header,footer,nav,.noprint{display:none!important}
   main{max-width:none;margin:0;padding:0}
-  body.printing-report #app>*:not(#reportBox){display:none!important}
+  /* Report-only printing: whenever a rendered report exists in the page,
+     hide every sibling app section so assessment UI can never leak into
+     the client PDF, even on a plain Ctrl+P. */
+  body.printing-report #app>*:not(#reportBox),
+  body:has(#reportBox .rpt) #app>*:not(#reportBox){display:none!important}
+  .rpt{line-height:1.55;font-size:14px}
   .rpt-page{border:0;border-radius:0;padding:0;margin:0;break-after:page}
   .rpt-page:last-child{break-after:auto}
-  .rpt-cover{min-height:240mm;padding:26px 30px;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .rpt-cover{min-height:228mm;padding:22px 28px;-webkit-print-color-adjust:exact;print-color-adjust:exact}
   .rpt *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .rpt-domain{padding:12px 16px;margin-bottom:10px}
   .rpt-table thead{display:table-header-group}
   .rpt-table tr{break-inside:avoid}
+  .rpt-appendix-indicators{font-size:9.5px;line-height:1.35}
+  .rpt-appendix-indicators .rpt-h{font-size:20px;margin-bottom:10px}
 }
