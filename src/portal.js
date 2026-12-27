@@ -8,6 +8,7 @@
 // valid token can only ever read its own assessment (enforced by the
 // portal_get RPC in the migration, not by this code).
 import { buildReportModel } from './report.js';
+import { agreementText } from './team.js';
 import { validUntil } from './scoring.js';
 import { LOGO_DATA_URI } from './logo.js';
 
@@ -56,7 +57,7 @@ export function followUpStatus(dateStr, horizon, todayStr) {
 // Whitelist model: only what the school itself may see. Assessor
 // identity, declaration notes, audit log and save state never enter it,
 // even if the payload handed in carries them.
-export function buildPortalModel({ school, assessment, indicators, domains, result, todayStr }) {
+export function buildPortalModel({ school, assessment, indicators, domains, result, todayStr, profile = null, agreement = null }) {
   const report = buildReportModel({ school, assessment, indicators, domains, result });
   const date = assessment.date || report.date;
   return {
@@ -85,6 +86,16 @@ export function buildPortalModel({ school, assessment, indicators, domains, resu
       phase: r.phase,
       items: r.items.map((p) => ({ name: p.name, domainName: p.domainName, owner: p.owner })),
     })),
+    // Work & authorization agreement for this school only; the
+    // authorized person reads and accepts it here electronically.
+    agreement: agreement ? {
+      number: agreement.number, status: agreement.status,
+      acceptedBy: agreement.accepted_by || null,
+      acceptedTitle: agreement.accepted_title || null,
+      acceptedAt: agreement.accepted_at || null,
+      text: agreementText({ ...(profile || {}), school_name: profile?.school_name || school?.name, city: profile?.city || school?.city },
+        { number: agreement.number, date }),
+    } : null,
     followUp: report.priorities.map((p) => ({
       name: p.name, domainName: p.domainName, horizon: p.horizon,
       owner: p.owner, measure: p.measure,
@@ -123,6 +134,20 @@ export function renderPortalHtml(model) {
         ? `<ul>${r.items.map((i) => `<li>${esc(i.name)} (${esc(i.domainName)}) — ${esc(i.owner)}</li>`).join('')}</ul>`
         : '<p class="muted">لا بنود في هذا الأفق.</p>'}`).join('')}
     </section>
+    ${model.agreement ? `<section class="card" id="agreementCard"><h2>${esc(model.agreement.text.title)}</h2>
+      <p class="muted">رقم الاتفاقية: ${esc(model.agreement.number)}</p>
+      <p>${esc(model.agreement.text.parties)}</p>
+      ${model.agreement.text.clauses.map(([h, b]) => `<h3>${esc(h)}</h3><p>${esc(b)}</p>`).join('')}
+      ${model.agreement.status === 'accepted'
+        ? `<p class="card"><strong>قُبلت إلكترونياً</strong> من ${esc(model.agreement.acceptedBy || '')} (${esc(model.agreement.acceptedTitle || '')}) في ${esc(String(model.agreement.acceptedAt || '').slice(0, 10))}. موافقة موثقة بالاسم والوقت والرابط، وليست توقيعاً رقمياً معتمداً نظاماً.</p>`
+        : `<div class="noprint"><h3>قبول الاتفاقية إلكترونياً</h3>
+          <p class="muted">القبول موافقة إلكترونية موثقة بالاسم والمنصب والوقت والرابط، وليس توقيعاً رقمياً معتمداً نظاماً.</p>
+          <label>اسم المخول</label><input id="agrName">
+          <label>منصب المخول</label><input id="agrTitle">
+          <label><input type="checkbox" id="agrAgree" style="width:auto"> قرأت الاتفاقية وأوافق عليها باسم المدرسة، وأفوّض الشركة وموظفيها كما ورد فيها</label>
+          <p><button id="agrAccept">قبول الاتفاقية</button> <span id="agrState"></span></p></div>`}
+      <p class="noprint"><button class="ghost" onclick="window.print()">طباعة الاتفاقية</button></p>
+    </section>` : ''}
     <section class="card noprint"><h2>التقرير والشهادة</h2>
       <p><button id="portalReport">عرض التقرير الكامل</button>
       <button id="portalPrint" class="ghost">طباعة التقرير</button>

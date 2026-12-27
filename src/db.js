@@ -113,6 +113,23 @@ export async function fetchPortal(token) {
   return handleRestResponse(r);
 }
 
+// Electronic agreement acceptance through the school's own portal
+// link (anonymous, one school, documented by name/title/time).
+export async function acceptAgreement(token, name, title) {
+  const r = await fetch(`${config.supabaseUrl}/rest/v1/rpc/agreement_accept`, {
+    method: 'POST',
+    headers: {
+      apikey: config.supabaseAnonKey,
+      Authorization: `Bearer ${config.supabaseAnonKey}`,
+      'Content-Type': 'application/json',
+      'Accept-Profile': 'vantage360',
+      'Content-Profile': 'vantage360',
+    },
+    body: JSON.stringify({ p_token: token, p_name: name, p_title: title }),
+  });
+  return handleRestResponse(r);
+}
+
 export const db = {
   listSchools: (token) => rest('schools?select=*&order=created_at', { token }),
   createSchool: (token, school) => rest('schools', { method: 'POST', token, body: school, prefer: 'return=representation' }).then((r) => r?.[0] || school),
@@ -139,6 +156,36 @@ export const db = {
   revokePortalLink: (token, id) => rest(`portal_links?id=eq.${id}`, {
     method: 'PATCH', token, body: { revoked_at: new Date().toISOString() }, prefer: 'return=minimal',
   }),
+  // Team, assignments, client profile, agreement, send log and
+  // performance reviews; need migration
+  // 20261227030000_vantage360_team.sql. Before it, reads fail and the
+  // app says isolation is not active yet instead of pretending.
+  listMembers: (token) => rest('members?select=*&order=created_at', { token }),
+  upsertMember: (token, m) => rest('members?on_conflict=email', {
+    method: 'POST', token, body: m, prefer: 'resolution=merge-duplicates,return=representation',
+  }).then((r) => r?.[0] || m),
+  deleteMember: (token, id) => rest(`members?id=eq.${id}`, { method: 'DELETE', token, prefer: 'return=minimal' }),
+  listAssignments: (token) => rest('assignments?select=*&order=created_at', { token }),
+  upsertAssignment: (token, x) => rest('assignments?on_conflict=school_id,member_email', {
+    method: 'POST', token, body: x, prefer: 'resolution=merge-duplicates,return=representation',
+  }).then((r) => r?.[0] || x),
+  deleteAssignment: (token, id) => rest(`assignments?id=eq.${id}`, { method: 'DELETE', token, prefer: 'return=minimal' }),
+  getClientProfile: (token, schoolId) => rest(`client_profiles?select=*&school_id=eq.${schoolId}`, { token }).then((r) => r?.[0] || null),
+  upsertClientProfile: (token, p) => rest('client_profiles?on_conflict=school_id', {
+    method: 'POST', token, body: p, prefer: 'resolution=merge-duplicates,return=representation',
+  }).then((r) => r?.[0] || p),
+  listAgreements: (token, schoolId) => rest(`agreements?select=*&school_id=eq.${schoolId}&order=created_at.desc`, { token }),
+  upsertAgreement: (token, ag) => rest('agreements?on_conflict=number', {
+    method: 'POST', token, body: ag, prefer: 'resolution=merge-duplicates,return=representation',
+  }).then((r) => r?.[0] || ag),
+  listSendLog: (token, schoolId) => rest(`send_log?select=*&school_id=eq.${schoolId}&order=confirmed_at.desc`, { token }),
+  insertSendLog: (token, row) => rest('send_log', {
+    method: 'POST', token, body: row, prefer: 'return=representation',
+  }).then((r) => r?.[0] || row),
+  listReviews: (token) => rest('performance_reviews?select=*&order=created_at.desc', { token }),
+  insertReview: (token, row) => rest('performance_reviews', {
+    method: 'POST', token, body: row, prefer: 'return=representation',
+  }).then((r) => r?.[0] || row),
   listAudit: (token) => rest('audit_log?select=*&order=created_at.desc&limit=200', { token }),
   insertAudit: (token, actor, action, detail) => rest('audit_log', {
     method: 'POST', token, body: { actor, action, detail }, prefer: 'return=minimal',

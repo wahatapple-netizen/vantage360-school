@@ -1,6 +1,7 @@
 import { DOMAINS, INDICATORS } from './data.js';
 import { scoreAssessment, METHODOLOGY_VERSION } from './scoring.js';
-import { loadConfig, isConfigured, signInRemote, refreshSession, requestPasswordRecovery, fetchPortal, db } from './db.js';
+import { loadConfig, isConfigured, signInRemote, refreshSession, requestPasswordRecovery, fetchPortal, acceptAgreement, db } from './db.js';
+import { ROLES, ASSIGNMENT_ROLES, currentMember, isOwner, can, visibleData, validateMemberInput, memberPerformance, CLIENT_FIELDS, validateClientProfile, agreementText, agreementNumber, validateAcceptance, PACKAGE_ITEMS, buildClientPackage } from './team.js';
 import { BAND_NAMES, dashboardRows, summarizeDashboard, filterRows, followUpItems, followUpSummary, dashboardAlerts } from './dashboard.js';
 import { generatePortalToken, hashPortalToken, portalUrl, parsePortalToken, buildPortalModel, renderPortalHtml } from './portal.js';
 import { withAuthRetry, isSessionExpiring, SESSION_EXPIRED_MESSAGE } from './session.js';
@@ -20,6 +21,22 @@ let view = { name: 'dashboard' };
 let dashFilter = { query: '', state: '', band: '' };
 const portalToken = parsePortalToken(location.hash, location.search);
 let sessionNotice = null;
+// Team/roles/assignments. teamReady=false until the team migration is
+// applied and members load; until then the invited team still sees
+// the portfolio (disclosed in the UI) and interface filtering alone
+// is never called security.
+let teamData = { members: [], assignments: [], reviews: [], ready: false, error: '' };
+const me = () => currentMember(user, teamData.members);
+const visible = () => visibleData(me(), store.get('schools', []), store.get('assessments', []), teamData.assignments, { teamReady: teamData.ready });
+async function loadTeam() {
+  if (!isConfigured() || !user?.token) return;
+  try {
+    const [members, assignments, reviews] = await Promise.all([
+      dbCall((t) => db.listMembers(t)), dbCall((t) => db.listAssignments(t)),
+      dbCall((t) => db.listReviews(t)).catch(() => [])]);
+    teamData = { members: members || [], assignments: assignments || [], reviews: reviews || [], ready: true, error: '' };
+  } catch (err) { teamData = { ...teamData, ready: false, error: err.message }; }
+}
 
 // Expired/unrefreshable session: return to the login page with a clear
 // Arabic notice. Local schools/assessments/backup are never touched, so
@@ -61,7 +78,7 @@ function nav() {
   $('#nav').innerHTML = portalToken
     ? '<span>بوابة العميل</span>'
     : user
-    ? `<button data-v="dashboard">لوحة التحكم</button><button data-v="home">المؤسسات</button><button data-v="reports">التقارير والشهادات</button><button data-v="followup">متابعة خطط الرفع</button><button data-v="library">مكتبة الخدمة</button><button data-v="audit">سجل التدقيق</button><button data-v="logout" class="ghost">خروج (${esc(user.email)})</button>`
+    ? `<button data-v="dashboard">لوحة التحكم</button><button data-v="home">المؤسسات</button><button data-v="reports">التقارير والشهادات</button><button data-v="followup">متابعة خطط الرفع</button><button data-v="team">${isOwner(me()) ? 'الفريق والصلاحيات' : 'أدائي وفريقي'}</button><button data-v="library">مكتبة الخدمة</button><button data-v="audit">سجل التدقيق</button><button data-v="logout" class="ghost">خروج (${esc(user.email)})</button>`
     : '';
   document.querySelectorAll('nav button').forEach((b) => b.onclick = () => {
     if (b.dataset.v === 'logout') { audit('تسجيل خروج', ''); user = null; store.set('user', null); }
@@ -202,7 +219,7 @@ function renderLogin() {
   $('#login').onsubmit = async (e) => {
     e.preventDefault();
     const f = new FormData(e.target);
-    try { user = await signIn(f.get('email'), f.get('password')); sessionNotice = null; store.set('user', user); audit('تسجيل دخول', user.pilot ? 'وضع تجريبي' : 'Supabase'); await syncFromDb().catch(() => {}); render(); } // failure shown as banner via syncStatus
+    try { user = await signIn(f.get('email'), f.get('password')); sessionNotice = null; store.set('user', user); audit('تسجيل دخول', user.pilot ? 'وضع تجريبي' : 'Supabase'); await syncFromDb().catch(() => {}); await loadTeam(); render(); } // failure shown as banner via syncStatus
     catch (err) { $('#err').textContent = err.message; }
   };
 }
@@ -230,8 +247,8 @@ function bindDashRows() {
 }
 
 function renderDashboard() {
-  const schools = store.get('schools', []);
-  const rows = dashboardRows(schools, store.get('assessments', []), INDICATORS, scoreAssessment);
+  const { schools, assessments } = visible();
+  const rows = dashboardRows(schools, assessments, INDICATORS, scoreAssessment);
   const s = summarizeDashboard(schools, rows);
   const card = (label, value, note = '') => `<div class="card dash-card"><small>${label}</small><div class="big">${value}</div>${note ? `<span class="muted">${note}</span>` : ''}</div>`;
   $('#app').innerHTML = `
@@ -298,7 +315,7 @@ async function renderPortalPage() {
   const school = payload.school;
   const assessment = { id: payload.assessment.id, date: payload.assessment.date, entries: payload.entries || {}, declaration: payload.assessment.declaration || undefined };
   const result = scoreAssessment(INDICATORS, assessment.entries, { declaration: assessment.declaration });
-  const model = buildPortalModel({ school, assessment, indicators: INDICATORS, domains: DOMAINS, result });
+  const model = buildPortalModel({ school, assessment, indicators: INDICATORS, domains: DOMAINS, result, profile: payload.profile || null, agreement: payload.agreement || null });
   $('#app').innerHTML = renderPortalHtml(model) + '<div id="reportBox"></div><div id="certBox"></div>';
   const printWith = (cls, fill) => {
     fill();
@@ -312,11 +329,24 @@ async function renderPortalPage() {
   $('#portalReport').onclick = () => { fillReport(); $('#reportBox').scrollIntoView({ behavior: 'smooth' }); };
   $('#portalPrint').onclick = () => printWith('printing-report', fillReport);
   $('#portalCert').onclick = () => { fillCert(); $('#certBox').scrollIntoView({ behavior: 'smooth' }); };
+  const agrBtn = $('#agrAccept');
+  if (agrBtn) agrBtn.onclick = async () => {
+    const name = $('#agrName').value, title = $('#agrTitle').value;
+    const errors = validateAcceptance({ name, title, agreed: $('#agrAgree').checked });
+    if (errors.length) { $('#agrState').textContent = errors.join(' '); return; }
+    agrBtn.disabled = true; $('#agrState').textContent = 'جارٍ تسجيل القبول…';
+    try {
+      const res = await acceptAgreement(portalToken, name.trim(), title.trim());
+      if (res?.ok) { $('#agrState').textContent = 'سُجل قبول الاتفاقية. شكراً لكم.'; setTimeout(renderPortalPage, 800); }
+      else { agrBtn.disabled = false; $('#agrState').textContent = res?.error || 'تعذر تسجيل القبول.'; }
+    } catch (err) { agrBtn.disabled = false; $('#agrState').textContent = 'تعذر تسجيل القبول: ' + err.message; }
+  };
   $('#portalCertPrint').onclick = () => printWith('printing-cert', fillCert);
 }
 
 function currentRows() {
-  return dashboardRows(store.get('schools', []), store.get('assessments', []), INDICATORS, scoreAssessment);
+  const { schools, assessments } = visible();
+  return dashboardRows(schools, assessments, INDICATORS, scoreAssessment);
 }
 
 // Reports & certificates: everything issuable in one place, with each
@@ -418,8 +448,9 @@ function renderLibrary() {
 }
 
 function renderHome() {
-  const schools = store.get('schools', []);
-  const assessments = store.get('assessments', []);
+  const allSchools = store.get('schools', []);
+  const allAssessments = store.get('assessments', []);
+  const { schools, assessments } = visible();
   const auditCount = Object.keys(auditLevels()).length;
   const local = localSnapshot();
   const plan = user?.token ? (pendingPlan || planUpload(local, syncStatus?.state === 'synced' ? { schools, assessments } : null)) : null;
@@ -475,8 +506,8 @@ function renderHome() {
         school = { id: row.id, name: row.name, city: row.city, students: row.students };
       } catch (err) { setSyncStatus(syncStateAfter({ ok: false, error: err })); pendingPlan = null; }
     }
-    schools.push(school);
-    store.set('schools', schools); audit('إنشاء مؤسسة', school.name); render();
+    allSchools.push(school);
+    store.set('schools', allSchools); audit('إنشاء مؤسسة', school.name); render();
   };
   document.querySelectorAll('[data-new]').forEach((b) => b.onclick = async () => {
     let a = { id: crypto.randomUUID(), schoolId: b.dataset.new, date: new Date().toISOString().slice(0, 10), entries: {} };
@@ -486,7 +517,7 @@ function renderHome() {
         a = { ...a, id: row.id };
       } catch (err) { setSyncStatus(syncStateAfter({ ok: false, error: err })); pendingPlan = null; }
     }
-    assessments.push(a); store.set('assessments', assessments); audit('إنشاء تقييم تميز', a.id);
+    allAssessments.push(a); store.set('assessments', allAssessments); audit('إنشاء تقييم تميز', a.id);
     view = { name: 'assessment', id: a.id }; render();
   });
   document.querySelectorAll('[data-open]').forEach((b) => b.onclick = () => { view = { name: 'assessment', id: b.dataset.open }; render(); });
@@ -495,7 +526,11 @@ function renderHome() {
 function renderAssessment(id) {
   const assessments = store.get('assessments', []);
   const a = assessments.find((x) => x.id === id);
-  const school = store.get('schools', []).find((s) => s.id === a.schoolId);
+  const school = store.get('schools', []).find((s) => s.id === a?.schoolId);
+  if (!a || !visible().assessments.some((x) => x.id === id)) {
+    $('#app').innerHTML = '<section class="card warn"><h1>لا صلاحية وصول</h1><p>هذا التقييم غير مسند إليك. اطلب من مدير المنصة إسناده إن كان من مهامك.</p></section>';
+    return;
+  }
   const r = scoreAssessment(INDICATORS, a.entries, { declaration: a.declaration });
   $('#app').innerHTML = `
   <section class="card"><h1>${esc(school?.name || '')} — تقييم التميز</h1>
@@ -530,6 +565,21 @@ function renderAssessment(id) {
     <button id="portalCopy" class="ghost">نسخ الرابط</button></p>
     <p><button id="portalGen">توليد رابط بوابة</button>
     <button id="portalRevoke" class="ghost" hidden>إلغاء الرابط الفعال</button></p></div>
+    <div class="noprint card" id="clientCard"><h2>بيانات العميل والاتفاقية الإلكترونية</h2>
+    <p class="muted">بيانات المدرسة الأساسية، ثم اتفاقية عمل وتفويض يقبلها المخول إلكترونياً من بوابة العميل باسمه ومنصبه ووقت القبول. موافقة موثقة بالاسم والوقت والرابط، ليست توقيعاً رقمياً معتمداً نظاماً.</p>
+    <form id="profileForm"><div class="grid">
+      ${CLIENT_FIELDS.map(([k, label]) => `<div><label>${label}</label><input name="${k}" value="${esc(school?.profile?.[k] || (k === 'school_name' ? school?.name || '' : k === 'city' ? school?.city || '' : ''))}"></div>`).join('')}
+    </div><button>حفظ بيانات العميل</button> <span id="profileState"></span></form>
+    <p id="agreementState" class="muted">جارٍ التحقق من الاتفاقية…</p>
+    <p><button id="agreementSave" class="ghost">إعداد الاتفاقية من البيانات أعلاه</button>
+    <button id="agreementPrint" class="ghost">عرض الاتفاقية وطباعتها</button></p>
+    <div id="agreementBox"></div></div>
+    <div class="noprint card" id="sendCard"><h2>إرسال للعميل</h2>
+    <p class="muted">لعميل لا يرغب بدخول البرنامج: جهّز الحزمة والرسالة، افتح بريدك بها جاهزة وأرفق ملفات PDF المطبوعة، ثم أكّد الإرسال هنا ليُسجل. البرنامج نفسه لا يرسل بريداً، فلا يُدّعى إرسال لم يحدث.</p>
+    ${Object.entries(PACKAGE_ITEMS).map(([k, label]) => `<label><input type="checkbox" class="pkgItem" value="${k}" ${['report', 'portal'].includes(k) ? 'checked' : ''} style="width:auto"> ${label}</label><br>`).join('')}
+    <p><button id="pkgBuild">تجهيز الحزمة والرسالة</button> <span id="sendState"></span></p>
+    <div id="pkgBox"></div>
+    <div id="sendLogBox"></div></div>
   </section>
   <section class="card"><h2>المجالات الثمانية</h2><table>
     <tr><th>المجال</th><th>الوزن</th><th>المقيّم</th><th>الدرجة</th></tr>
@@ -774,6 +824,107 @@ function renderAssessment(id) {
     };
     refreshLinks();
   })();
+  // Client profile, electronic agreement and send-to-client package.
+  (() => {
+    const profileForm = $('#profileForm');
+    if (!profileForm) return;
+    const readProfile = () => ({ school_id: school.id, ...Object.fromEntries(new FormData(profileForm)) });
+    let agreement = null;
+    const agrState = $('#agreementState');
+    const showAgreement = () => {
+      const profile = readProfile();
+      const text = agreementText(profile, { number: agreement?.number, date: a.date });
+      $('#agreementBox').innerHTML = `<section class="card"><h2>${esc(text.title)}</h2>
+        <p class="muted">رقم الاتفاقية: ${esc(text.number)}${agreement?.status === 'accepted' ? ` · قُبلت إلكترونياً من ${esc(agreement.accepted_by || '')} (${esc(agreement.accepted_title || '')}) في ${esc(String(agreement.accepted_at || '').slice(0, 10))}` : ''}</p>
+        <p>${esc(text.parties)}</p>
+        ${text.clauses.map(([h, b]) => `<h3>${esc(h)}</h3><p>${esc(b)}</p>`).join('')}</section>`;
+      return text;
+    };
+    const refreshAgreement = async () => {
+      if (!isConfigured() || !user?.token) { agrState.textContent = 'الاتفاقية تحتاج الدخول بحساب حقيقي.'; return; }
+      try {
+        const [profile, agreements, log] = await Promise.all([
+          dbCall((t) => db.getClientProfile(t, school.id)).catch(() => null),
+          dbCall((t) => db.listAgreements(t, school.id)),
+          dbCall((t) => db.listSendLog(t, school.id)).catch(() => []),
+        ]);
+        if (profile) for (const [k] of CLIENT_FIELDS) {
+          const input = profileForm.elements[k];
+          if (input && profile[k]) input.value = profile[k];
+        }
+        agreement = (agreements || [])[0] || null;
+        agrState.textContent = agreement
+          ? (agreement.status === 'accepted'
+            ? `الاتفاقية ${agreement.number} مقبولة إلكترونياً من ${agreement.accepted_by} في ${String(agreement.accepted_at || '').slice(0, 10)}.`
+            : `الاتفاقية ${agreement.number} معدة وبانتظار قبول المخول من بوابة العميل.`)
+          : 'لا اتفاقية معدة بعد؛ أكمل بيانات العميل ثم اضغط إعداد الاتفاقية.';
+        $('#sendLogBox').innerHTML = (log || []).length
+          ? `<h3>سجل ما أُرسل للعميل</h3><ul>${log.map((x) => `<li>${esc(String(x.confirmed_at || '').slice(0, 10))} — إلى ${esc(x.recipient)}: ${esc(x.items)} (أكّده ${esc(x.sent_by || '')})</li>`).join('')}</ul>`
+          : '<p class="muted">لا إرسال مؤكداً مسجلاً لهذا العميل بعد.</p>';
+      } catch (err) {
+        agrState.textContent = 'بيانات العميل والاتفاقية غير مفعّلة بعد: طبّق ترحيل الفريق والصلاحيات في Supabase (' + err.message + ').';
+      }
+    };
+    profileForm.onsubmit = async (e) => {
+      e.preventDefault();
+      const profile = readProfile();
+      const errors = validateClientProfile(profile);
+      if (errors.length) { $('#profileState').textContent = errors.join(' '); return; }
+      try {
+        await dbCall((t) => db.upsertClientProfile(t, profile));
+        audit('حفظ بيانات عميل', school.name);
+        $('#profileState').textContent = 'حُفظت بيانات العميل في القاعدة.';
+      } catch (err) { $('#profileState').textContent = 'تعذر الحفظ: طبّق ترحيل الفريق أولاً (' + err.message + ')'; }
+    };
+    $('#agreementSave').onclick = async () => {
+      const profile = readProfile();
+      const errors = validateClientProfile(profile);
+      if (errors.length) { agrState.textContent = errors.join(' '); return; }
+      try {
+        await dbCall((t) => db.upsertClientProfile(t, profile));
+        agreement = await dbCall((t) => db.upsertAgreement(t, {
+          school_id: school.id,
+          number: agreement?.number || agreementNumber(school.id, a.date),
+          status: agreement?.status === 'accepted' ? 'accepted' : 'sent',
+          profile,
+        }));
+        audit('إعداد اتفاقية عمل وتفويض', `${school.name} — ${agreement.number}`);
+        showAgreement();
+        await refreshAgreement();
+      } catch (err) { agrState.textContent = 'تعذر إعداد الاتفاقية: طبّق ترحيل الفريق أولاً (' + err.message + ')'; }
+    };
+    $('#agreementPrint').onclick = () => { showAgreement(); $('#agreementBox').scrollIntoView({ behavior: 'smooth' }); };
+    $('#pkgBuild').onclick = () => {
+      const profile = readProfile();
+      const items = [...document.querySelectorAll('.pkgItem:checked')].map((x) => x.value);
+      if (!items.length) { $('#sendState').textContent = 'اختر عنصراً واحداً على الأقل من الحزمة.'; return; }
+      const link = $('#portalLink')?.value || '';
+      const pkg = buildClientPackage({ school, profile, items, portalLink: link, result: r });
+      $('#pkgBox').innerHTML = `<p>إلى: <strong dir="ltr">${esc(pkg.to || '— أكمل البريد المعتمد في بيانات العميل')}</strong></p>
+        <label>الرسالة الجاهزة</label><textarea id="pkgBody" rows="10">${esc(pkg.body)}</textarea>
+        <p><a href="${pkg.mailto}"><button type="button">فتح بريدي بالرسالة جاهزة</button></a>
+        <button class="ghost" id="pkgCopy">نسخ الرسالة</button>
+        <button class="ghost" id="pkgConfirm">أرسلتها فعلاً — سجّل الإرسال</button></p>
+        <p class="muted">أرفق ملفات PDF من طباعة التقرير والشهادة قبل الإرسال. لا يُسجل شيء حتى تؤكد أنك أرسلت.</p>`;
+      $('#pkgCopy').onclick = async () => {
+        try { await navigator.clipboard.writeText($('#pkgBody').value); $('#sendState').textContent = 'نُسخت الرسالة.'; }
+        catch { $('#pkgBody').select(); document.execCommand('copy'); }
+      };
+      $('#pkgConfirm').onclick = async () => {
+        try {
+          await dbCall((t) => db.insertSendLog(t, {
+            school_id: school.id, assessment_id: a.id,
+            recipient: pkg.to, items: pkg.items.map((i) => PACKAGE_ITEMS[i]).join('، '),
+            sent_by: user.email,
+          }));
+          audit('إرسال للعميل مؤكد من المرسل', `${school.name} — ${pkg.to}: ${pkg.items.join(', ')}`);
+          $('#sendState').textContent = 'سُجل الإرسال المؤكد في سجل العميل.';
+          refreshAgreement();
+        } catch (err) { $('#sendState').textContent = 'تعذر تسجيل الإرسال: طبّق ترحيل الفريق أولاً (' + err.message + ')'; }
+      };
+    };
+    refreshAgreement();
+  })();
   if (view.panel === 'report') { view.panel = null; $('#report').click(); }
   if (view.panel === 'cert') { view.panel = null; $('#cert').click(); }
   if (view.panel === 'portal') { view.panel = null; $('#portalCard')?.scrollIntoView({ behavior: 'smooth' }); }
@@ -786,6 +937,109 @@ function renderAssessment(id) {
     const link = document.createElement('a'); link.href = url; link.download = 'vantage360.xls'; link.click();
     URL.revokeObjectURL(url); audit('تصدير Excel', a.id);
   };
+}
+
+// Team & permissions (owner) / my performance (member). Account
+// creation itself stays an invitation from Supabase Auth: the app has
+// no service key, by design, so it cannot create login accounts.
+function renderTeam() {
+  const member = me();
+  const owner = isOwner(member);
+  const schools = store.get('schools', []);
+  const rows = dashboardRows(schools, store.get('assessments', []), INDICATORS, scoreAssessment);
+  const followUps = followUpItems(rows, INDICATORS);
+  const auditLog = store.get('audit', []);
+  const perfOf = (m) => memberPerformance(m, {
+    schools, assessments: store.get('assessments', []),
+    assignments: teamData.assignments, rows, followUps,
+    reviews: teamData.reviews, audit: auditLog,
+  });
+  const perfCard = (m) => {
+    const p = perfOf(m);
+    return `<div class="card"><h3>${esc(m.name || m.email)} — ${esc(ROLES[m.role] || m.role)}${m.status === 'suspended' ? ' (موقوف)' : ''}</h3>
+    <p class="muted" dir="ltr">${esc(m.email)}</p>
+    <p>مدارس مسندة: <strong>${p.assignedSchools}</strong> · تقييمات مسندة: <strong>${p.assignedAssessments}</strong> · مكتملة: <strong>${p.completed}</strong> · قابلة للإصدار: <strong>${p.issuable}</strong></p>
+    <table><tr><th>البعد</th><th>المؤشر الآلي</th><th>الأساس</th></tr>
+    ${p.dimensions.map((d) => `<tr><td>${esc(d.label)}</td><td>${d.value === null ? '—' : d.value + '%'}</td><td>${esc(d.note)}</td></tr>`).join('')}</table>
+    ${p.latestReview ? `<p>آخر تقييم مدير (${esc(p.latestReview.period)}): <strong>${p.latestReview.score}/5</strong> — ${esc(p.latestReview.comment || '')}</p>` : '<p class="muted">لا تقييم مدير دوري بعد.</p>'}
+    ${owner ? `<form class="reviewForm" data-email="${esc(m.email)}"><div class="grid">
+      <div><label>الفترة</label><input name="period" placeholder="2026-Q1" required></div>
+      <div><label>درجة المدير 1–5</label><input name="score" type="number" min="1" max="5" required></div>
+      <div><label>تعليق</label><input name="comment"></div></div>
+      <button class="ghost">حفظ تقييم المدير</button> <span class="reviewState"></span></form>` : ''}
+    </div>`;
+  };
+  const members = teamData.members.length ? teamData.members : [member];
+  $('#app').innerHTML = `
+  <section class="card"><h1>${owner ? 'الفريق والصلاحيات' : 'أدائي وفريقي'}</h1>
+  <p>دورك: <strong>${esc(ROLES[member.role] || member.role)}</strong>. الأدوار: مالك/مدير بكل الصلاحيات، مقيّم ومستشار يقودان التقييم والإصدار لما أُسند إليهما، مساعد يدعم التوثيق والمتابعة، وعميل عبر بوابته فقط بلا حساب دخول.</p>
+  ${teamData.ready
+    ? '<p>عزل البيانات مفعّل في قاعدة البيانات: كل عضو يرى المدارس المسندة إليه فقط، والمالك يرى الكل.</p>'
+    : `<p class="warn card">عزل البيانات في قاعدة البيانات غير مفعّل بعد${teamData.error ? ' (' + esc(teamData.error) + ')' : ''}: طبّق ترحيل الفريق والصلاحيات في Supabase. حتى تطبيقه يرى فريق الدعوة كله المحفظة كما كان، وإخفاء الواجهة وحده ليس أماناً.</p>`}
+  ${owner ? `<h2>إضافة عضو أو تعديل دوره</h2>
+  <p class="muted">إنشاء حساب الدخول نفسه بدعوة من Supabase: Authentication ← Users ← Invite user ببريد العضو، فيصله رابط تعيين كلمة مروره. التطبيق لا يملك مفتاح خدمة فلا ينشئ حسابات دخول بنفسه، وهذا أأمن. أضف العضو هنا بنفس البريد وحدد دوره، ثم اسند إليه مدارسه.</p>
+  <form id="memberForm"><div class="grid">
+    <div><label>اسم العضو</label><input name="name" required></div>
+    <div><label>البريد (اسم الدخول)</label><input name="email" type="email" required></div>
+    <div><label>الدور</label><select name="role">${Object.entries(ROLES).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></div>
+    <div><label>الحالة</label><select name="status"><option value="active">نشط</option><option value="suspended">موقوف</option></select></div>
+  </div><button>حفظ العضو</button> <span id="memberState"></span></form>
+  <h2>توزيع المدارس والمهام</h2>
+  <form id="assignForm"><div class="grid">
+    <div><label>المدرسة</label><select name="school_id">${schools.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></div>
+    <div><label>العضو</label><select name="member_email">${members.filter((m) => m.role !== 'client').map((m) => `<option value="${esc(m.email)}">${esc(m.name || m.email)} — ${esc(ROLES[m.role] || m.role)}</option>`).join('')}</select></div>
+    <div><label>دوره في هذه المدرسة</label><select name="assignment_role">${Object.entries(ASSIGNMENT_ROLES).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></div>
+  </div><button>إسناد المدرسة</button> <span id="assignState"></span></form>
+  ${teamData.assignments.length ? `<table><tr><th>المدرسة</th><th>العضو</th><th>الدور</th><th></th></tr>
+    ${teamData.assignments.map((x) => `<tr><td>${esc(schools.find((s) => s.id === x.school_id)?.name || x.school_id)}</td>
+      <td dir="ltr">${esc(x.member_email)}</td><td>${esc(ASSIGNMENT_ROLES[x.assignment_role] || x.assignment_role)}</td>
+      <td><button class="ghost" data-unassign="${x.id}">إزالة الإسناد</button></td></tr>`).join('')}</table>`
+    : '<p class="muted">لا إسنادات بعد؛ بعد ترحيل الصلاحيات لن يرى العضو إلا ما يُسند إليه.</p>'}` : ''}
+  </section>
+  <section class="card"><h2>تقييم أداء الأعضاء — بطاقة متوازنة</h2>
+  <p class="muted">المؤشرات آلية من بيانات البرنامج فعلاً (إنجاز، جودة توثيق، جاهزية إصدار، متابعة)، والحكم بشري بتقييم مدير دوري. لا ترتيب بين الأعضاء ولا رقم واحد يختزل الأداء.</p>
+  <div class="grid">${(owner ? members : [member]).map(perfCard).join('')}</div></section>`;
+  if (!owner) return;
+  $('#memberForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target));
+    f.email = f.email.trim().toLowerCase();
+    const errors = validateMemberInput(f);
+    if (errors.length) { $('#memberState').textContent = errors.join(' '); return; }
+    try {
+      await dbCall((t) => db.upsertMember(t, f));
+      audit('حفظ عضو فريق', `${f.email} — ${ROLES[f.role]}`);
+      await loadTeam(); renderTeam();
+    } catch (err) { $('#memberState').textContent = 'تعذر الحفظ: طبّق ترحيل الفريق أولاً (' + err.message + ')'; }
+  };
+  $('#assignForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target));
+    try {
+      await dbCall((t) => db.upsertAssignment(t, { ...f, created_by: user.email }));
+      audit('إسناد مدرسة لعضو', `${f.member_email} — ${f.school_id}`);
+      await loadTeam(); renderTeam();
+    } catch (err) { $('#assignState').textContent = 'تعذر الإسناد: طبّق ترحيل الفريق أولاً (' + err.message + ')'; }
+  };
+  document.querySelectorAll('[data-unassign]').forEach((b) => b.onclick = async () => {
+    try {
+      await dbCall((t) => db.deleteAssignment(t, b.dataset.unassign));
+      audit('إزالة إسناد مدرسة', b.dataset.unassign);
+      await loadTeam(); renderTeam();
+    } catch (err) { alert('تعذرت الإزالة: ' + err.message); }
+  });
+  document.querySelectorAll('.reviewForm').forEach((form) => form.onsubmit = async (e) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(form));
+    try {
+      await dbCall((t) => db.insertReview(t, {
+        member_email: form.dataset.email, period: f.period,
+        score: Number(f.score), comment: f.comment, reviewer: user.email,
+      }));
+      audit('تقييم أداء عضو', `${form.dataset.email} — ${f.period}: ${f.score}/5`);
+      await loadTeam(); renderTeam();
+    } catch (err) { form.querySelector('.reviewState').textContent = 'تعذر الحفظ: ' + err.message; }
+  });
 }
 
 function renderAudit() {
@@ -804,9 +1058,10 @@ function render() {
   if (view.name === 'audit') return renderAudit();
   if (view.name === 'reports') return renderReports();
   if (view.name === 'followup') return renderFollowup();
+  if (view.name === 'team') return renderTeam();
   if (view.name === 'library') return renderLibrary();
   if (view.name === 'home') return renderHome();
   renderDashboard();
 }
 if (portalToken) renderPortalPage();
-else loadConfig().then(() => syncFromDb().catch(() => {})).finally(render); // sync failure renders as a visible banner, never silent
+else loadConfig().then(() => syncFromDb().catch(() => {})).then(() => loadTeam()).finally(render); // sync failure renders as a visible banner, never silent
