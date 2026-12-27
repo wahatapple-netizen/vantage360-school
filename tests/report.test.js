@@ -38,13 +38,13 @@ test('client report has consulting structure and no internal state', () => {
     evidence: 'بيانات افتراضية تجريبية: سجل موثق لفترة محددة برقم محدد',
     judgment: 'الحكم مطابق لوصف المستوى المرصود',
   }]));
-  const result = scoreAssessment(INDICATORS, entries);
+  const result = scoreAssessment(INDICATORS, entries, { declaration: { confirmed: true } });
   const html = buildReport({
     school: { name: 'مدرسة النور الافتراضية — بيانات تجريبية', city: 'الرياض', students: 850 },
     assessment: { date: '2026-12-26', entries },
     indicators: INDICATORS, domains: DOMAINS, result,
   });
-  for (const section of ['الملخص التنفيذي', 'الرسائل الثلاث', 'لوحة النتيجة', 'قراءة المجالات',
+  for (const section of ['مقدمة', 'الملخص التنفيذي', 'الرسائل الثلاث', 'خاتمة وتوصيات', 'لا بنموذج ذكاء اصطناعي', 'لوحة النتيجة', 'قراءة المجالات',
     'أولويات الرفع مرتبة بالأثر', 'خارطة الطريق', 'ملحق المنهجية', 'ملحق المؤشرات والأدلة',
     'بيانات افتراضية تجريبية', 'شركة VANTAGE 360']) {
     assert.ok(html.includes(section), `missing section: ${section}`);
@@ -73,7 +73,7 @@ function noorLike() {
       judgment: 'الحكم بالمستوى المختار لأن الحالة المرصودة تطابق وصف هذا المستوى في بطاقة المؤشر مع مبرر موثق قابل للمراجعة',
     };
   });
-  const result = scoreAssessment(INDICATORS, entries);
+  const result = scoreAssessment(INDICATORS, entries, { declaration: { confirmed: true } });
   const model = buildReportModel({
     school: { name: 'مدرسة النور الافتراضية — بيانات تجريبية', city: 'الرياض', students: 850 },
     assessment: { date: '2026-12-26', entries },
@@ -125,4 +125,21 @@ test('appendix is compact: truncated evidence/judgment, all 160 rows', () => {
   // No cell carries the full long evidence text: truncation cap applies.
   assert.ok(!html.includes('بالتفصيل الكافي للتحقق'));
   assert.ok(html.includes('rpt-appendix-domain'));
+});
+
+test('lowest band is ناشئ and intro/conclusion are data-generated', () => {
+  const entries = Object.fromEntries(INDICATORS.map((i) => [i.c, {
+    level: 2, evidence: 'سجل موثق لفترة محددة برقم محدد قابل للتحقق والمراجعة',
+    judgment: 'الحكم مطابق لوصف المستوى الثاني في بطاقة المؤشر',
+  }]));
+  const result = scoreAssessment(INDICATORS, entries, { declaration: { confirmed: true } });
+  assert.equal(result.band, 'ناشئ');
+  const model = buildReportModel({
+    school: { name: 'مدرسة اختبار', city: 'الرياض', students: 500 },
+    assessment: { date: '2026-12-27', entries }, indicators: INDICATORS, domains: DOMAINS, result,
+  });
+  assert.ok(model.intro.join(' ').includes('مدرسة اختبار'));
+  assert.ok(model.intro.join(' ').includes('ناشئ'));
+  assert.ok(model.conclusion.join(' ').includes('أهم ثلاث خطوات'));
+  assert.ok(model.conclusion.join(' ').includes('2027-12-27'));
 });

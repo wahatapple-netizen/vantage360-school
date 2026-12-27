@@ -14,7 +14,7 @@ test('no inflation: level 1 is 0, level 6 is 100', () => {
   assert.equal(levelScore(1), 0); assert.equal(levelScore(6), 100);
 });
 test('complete excellent case scores 100 and is reportable', () => {
-  const r = scoreAssessment(INDICATORS, fill(6));
+  const r = scoreAssessment(INDICATORS, fill(6), { declaration: { confirmed: true } });
   assert.equal(r.overall, 100); assert.equal(r.reportable, true); assert.equal(r.band, 'المدرسة الرائدة');
 });
 test('partial assessment never renormalizes into an overall score', () => {
@@ -41,7 +41,7 @@ test('gaps carry owner, horizon and verification measure', () => {
   assert.ok(r.gaps.length && r.gaps.every((g) => g.owner && g.horizon && g.measure));
 });
 test('overall band names at every threshold boundary', () => {
-  assert.equal(bandForOverall(39), 'بداية الطريق');
+  assert.equal(bandForOverall(39), 'ناشئ');
   assert.equal(bandForOverall(40), 'ممارس');
   assert.equal(bandForOverall(54), 'ممارس');
   assert.equal(bandForOverall(55), 'متقن');

@@ -46,7 +46,7 @@ test('applying proposals completes documentation and unblocks report only when a
     { generalEvidence: 'شواهد موثقة', evidenceConfirmed: true });
   const next = applyProposals(entries, ready);
   assert.equal(next['A-1'].level, 3);
-  assert.equal(scoreAssessment(inds, next).reportable, true);
+  assert.equal(scoreAssessment(inds, next, { declaration: { confirmed: true } }).reportable, true);
 });
 
 import { domainEvidenceSession, fillDomainEvidence, validateDomainEvidence, DOMAIN_EVIDENCE_TEMPLATE } from '../src/bulkDoc.js';

@@ -99,6 +99,11 @@ export const db = {
   createSchool: (token, school) => rest('schools', { method: 'POST', token, body: school, prefer: 'return=representation' }).then((r) => r?.[0] || school),
   listAssessments: (token) => rest('assessments?select=*&order=created_at', { token }),
   createAssessment: (token, a) => rest('assessments', { method: 'POST', token, body: a, prefer: 'return=representation' }).then((r) => r?.[0] || a),
+  // Assessor pre-issue declaration; needs migration
+  // 20261227010000_vantage360_declaration.sql applied in Supabase.
+  updateDeclaration: (token, assessmentId, declaration) => rest(`assessments?id=eq.${assessmentId}`, {
+    method: 'PATCH', token, body: { assessor_declaration: declaration }, prefer: 'return=minimal',
+  }),
   listEntries: (token, assessmentId) => rest(`entries?select=*&assessment_id=eq.${assessmentId}`, { token }),
   upsertEntry: (token, entry) => rest('entries?on_conflict=assessment_id,indicator_code', {
     method: 'POST', token, body: entry, prefer: 'resolution=merge-duplicates,return=minimal',

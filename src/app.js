@@ -3,7 +3,8 @@ import { scoreAssessment, METHODOLOGY_VERSION } from './scoring.js';
 import { loadConfig, isConfigured, signInRemote, refreshSession, requestPasswordRecovery, db } from './db.js';
 import { withAuthRetry, isSessionExpiring, SESSION_EXPIRED_MESSAGE } from './session.js';
 import { entryCount as syncEntryCount, richestLocal, planUpload, syncStateAfter } from './syncState.js';
-import { buildReport } from './report.js';
+import { buildReport, buildCertificate } from './report.js';
+import { LOGO_DATA_URI } from './logo.js';
 import { groupUndocumented, buildProposals, validateProposals, applyProposals, domainEvidenceSession, fillDomainEvidence, validateDomainEvidence } from './bulkDoc.js';
 
 const $ = (s) => document.querySelector(s);
@@ -51,6 +52,8 @@ function audit(action, detail) {
   if (isConfigured() && user?.token) dbCall((token) => db.insertAudit(token, user.userId || null, action, detail)).catch(() => {});
 }
 function nav() {
+  const h = document.querySelector('header strong');
+  if (h && !h.querySelector('img')) h.innerHTML = `<img class="header-logo" src="${LOGO_DATA_URI}" alt="شعار VANTAGE 360">VANTAGE 360`;
   $('#nav').innerHTML = user
     ? `<button data-v="home">المؤسسات</button><button data-v="audit">سجل التدقيق</button><button data-v="logout" class="ghost">خروج (${esc(user.email)})</button>`
     : '';
@@ -94,7 +97,7 @@ async function fetchRemote() {
     const rows = await dbCall((t) => db.listEntries(t, a.id));
     const entries = {};
     for (const e of rows) entries[e.indicator_code] = { level: e.level ?? undefined, evidence: e.evidence || '', judgment: e.judgment || '', dangerGate: e.danger_gate };
-    withEntries.push({ id: a.id, schoolId: a.school_id, date: (a.created_at || '').slice(0, 10), entries });
+    withEntries.push({ id: a.id, schoolId: a.school_id, date: (a.created_at || '').slice(0, 10), entries, declaration: a.assessor_declaration ? { confirmed: Boolean(a.assessor_declaration.confirmed), knownRisk: Boolean(a.assessor_declaration.knownRisk), note: a.assessor_declaration.note || '', at: a.assessor_declaration.at || '' } : undefined });
   }
   return { schools: schools.map((x) => ({ id: x.id, name: x.name, city: x.city, students: x.students })), assessments: withEntries };
 }
@@ -163,14 +166,17 @@ async function syncFromDb() {
     store.set('assessments', local.assessments);
     backupLocal();
   } else {
+    // Keep a locally saved assessor declaration the database copy does
+    // not carry yet (before the declaration migration is applied).
+    const localDecl = Object.fromEntries(local.assessments.filter((x) => x.declaration).map((x) => [x.id, x.declaration]));
     store.set('schools', remote.schools);
-    store.set('assessments', remote.assessments);
+    store.set('assessments', remote.assessments.map((x) => x.declaration || !localDecl[x.id] ? x : { ...x, declaration: localDecl[x.id] }));
   }
 }
 
 function renderLogin() {
   $('#app').innerHTML = `${sessionNotice ? `<section class="card warn"><h2>${esc(sessionNotice)}</h2><p>بياناتك المحلية ونسختها الاحتياطية محفوظة في هذا المتصفح؛ بعد الدخول ستعود بطاقة رفعها إلى القاعدة.</p></section>` : ''}<section class="card">
-    <h1>دخول فريق التقييم</h1>
+    <img class="login-logo" src="${LOGO_DATA_URI}" alt="شعار VANTAGE 360 — نظام متكامل للتميز المؤسسي التعليمي"><h1>دخول فريق التقييم</h1>
     <p class="muted">الحسابات بدعوة من مدير المنصة فقط؛ لا يوجد تسجيل ذاتي. خدمة تقييم تميز مستقلة عن خدمة التحليل والإنقاذ.</p>
     <form id="login"><label>البريد</label><input name="email" type="email" required>
     <label>كلمة المرور</label><input name="password" type="password" required>
@@ -222,7 +228,7 @@ function renderHome() {
     <p class="muted">${esc(s.city || '')} ${s.students ? '· ' + esc(s.students) + ' طالب' : ''}</p>
     <button data-new="${s.id}">بدء تقييم تميز جديد</button>
     ${assessments.filter((a) => a.schoolId === s.id).map((a) => {
-      const r = scoreAssessment(INDICATORS, a.entries);
+      const r = scoreAssessment(INDICATORS, a.entries, { declaration: a.declaration });
       return `<p><button class="ghost" data-open="${a.id}">تقييم ${esc(a.date)}</button>
         اكتمال ${r.completeness}% ${r.overall !== null ? '· مستوى التميز ' + r.overall : ''} ${r.band ? '· ' + esc(r.band) : ''}</p>`;
     }).join('')}
@@ -274,7 +280,7 @@ function renderAssessment(id) {
   const assessments = store.get('assessments', []);
   const a = assessments.find((x) => x.id === id);
   const school = store.get('schools', []).find((s) => s.id === a.schoolId);
-  const r = scoreAssessment(INDICATORS, a.entries);
+  const r = scoreAssessment(INDICATORS, a.entries, { declaration: a.declaration });
   $('#app').innerHTML = `
   <section class="card"><h1>${esc(school?.name || '')} — تقييم التميز</h1>
     <div class="grid">
@@ -286,16 +292,27 @@ function renderAssessment(id) {
     </div>
     ${r.dangerCauses.length ? `<p class="warn card">بوابة خطر مخترقة: ${r.dangerCauses.map(esc).join('؛ ')}. تُنصح المدرسة من خارج هذه الخدمة بخدمة التحليل والإنقاذ.</p>` : ''}
     ${r.blockers.map((b) => `<p class="warn card">${esc(b)}</p>`).join('')}
+    <p>ثقة الحكم: <strong>${esc(r.confidence.level)}</strong> <span class="muted">(${esc(r.confidence.basis)})</span></p>
+    ${r.downgraded && !r.dangerGate ? `<p class="warn card">خفّضت قاعدة المنح المستوى من «${esc(r.rawBand)}» إلى «${esc(r.band)}»: ${r.awardBlockers.map((b) => esc(b.reason)).join('؛ ')}. القاعدة ببساطة: «التميز» لا مجال دون 55، و«المدرسة الرائدة» لا مجال دون 70 ولا الطالب والنتائج والعمليات التعليمية دون 75.</p>` : ''}
     <p class="muted">${esc(r.methodology)}</p><p>حالة الحفظ: <strong>${syncStatus?.state === 'synced' && !pendingPlan ? 'محفوظ في القاعدة' : 'محلي فقط — غير مؤكد في القاعدة'}</strong>${syncStatus?.state === 'error' ? ' · ' + esc(syncStatus.message) : ''}</p>
+    <div class="noprint card ${a.declaration?.confirmed ? '' : 'warn'}"><h2>تأكيد المقيّم قبل الإصدار</h2>
+    <p>قبل إصدار التقرير والشهادة أكّد واحداً من اثنين ببساطة:</p>
+    <label><input type="radio" name="decl" value="ok" ${a.declaration?.confirmed ? 'checked' : ''} style="width:auto"> أؤكد أنه لا خطر سلامة أو حماية طفل أو مخالفة قانونية جوهرية معروفة غير مسجلة في هذا التقييم.</label><br>
+    <label><input type="radio" name="decl" value="risk" ${a.declaration?.knownRisk ? 'checked' : ''} style="width:auto"> يوجد خطر معروف غير مسجل، وسأسجله هنا (يمنع المستوى المرتفع والشهادة حتى يعالج ويعاد التقييم).</label>
+    <textarea id="declNote" placeholder="وصف الخطر المعروف باختصار إن وُجد">${esc(a.declaration?.note || '')}</textarea>
+    <p><button id="declSave">حفظ التأكيد</button> <span id="declState">${a.declaration?.at ? 'آخر تأكيد: ' + esc(a.declaration.at.slice(0, 10)) : ''}</span></p></div>
     <p class="noprint"><button id="report">تقرير مستوى التميز</button>
     <button id="excel" class="ghost">تصدير Excel</button>
-    <button id="print" class="ghost">طباعة التقرير</button></p>
+    <button id="print" class="ghost">طباعة التقرير</button>
+    <button id="cert" class="ghost">شهادة المستوى التقديرية</button>
+    <button id="certPrint" class="ghost">طباعة الشهادة</button></p>
+    ${r.certificate.eligible ? '' : `<p class="muted noprint">الشهادة غير ممنوحة بعد: ${r.certificate.reasons.map(esc).join('؛ ')}.</p>`}
   </section>
   <section class="card"><h2>المجالات الثمانية</h2><table>
     <tr><th>المجال</th><th>الوزن</th><th>المقيّم</th><th>الدرجة</th></tr>
     ${r.domainScores.map((d) => `<tr><td>${esc(d.name)}</td><td>${d.weight}%</td><td>${d.count}/${d.total}</td><td>${d.score ?? (d.partialScore !== null ? d.partialScore + ' (جزئي)' : '—')}</td></tr>`).join('')}
   </table></section>
-  <div id="reportBox"></div>
+  <div id="reportBox"></div><div id="certBox"></div>
   <div class="domainnav noprint">${DOMAINS.map((d) => { const inds = INDICATORS.filter((i) => i.domain === d.code); const done = inds.filter((i) => a.entries[i.c]?.level).length; return `<a href="#dom-${d.code}">${esc(d.name)} ${done}/${inds.length}</a>`; }).join('')}
     <button class="ghost" id="nextMissing">التالي غير المقيّم</button><span class="saved" id="saveState"></span></div>
   <section class="card noprint"><h2>النواقص مجمعة</h2>
@@ -457,8 +474,27 @@ function renderAssessment(id) {
   const reportHtml = () => buildReport({ school, assessment: a, indicators: INDICATORS, domains: DOMAINS, result: r });
   $('#report').onclick = () => { $('#reportBox').innerHTML = reportHtml(); audit('عرض تقرير التميز', a.id); };
   $('#print').onclick = () => { $('#reportBox').innerHTML = reportHtml(); audit('طباعة التقرير', a.id); document.body.classList.add('printing-report'); const done = () => { document.body.classList.remove('printing-report'); window.removeEventListener('afterprint', done); }; window.addEventListener('afterprint', done); window.print(); };
+  const certHtml = () => buildCertificate({ school, assessment: a, indicators: INDICATORS, domains: DOMAINS, result: r });
+  $('#cert').onclick = () => { $('#certBox').innerHTML = certHtml(); audit('عرض شهادة المستوى', a.id); $('#certBox').scrollIntoView({ behavior: 'smooth' }); };
+  $('#certPrint').onclick = () => { $('#certBox').innerHTML = certHtml(); audit('طباعة شهادة المستوى', a.id); document.body.classList.add('printing-cert'); const done = () => { document.body.classList.remove('printing-cert'); window.removeEventListener('afterprint', done); }; window.addEventListener('afterprint', done); window.print(); };
+  $('#declSave').onclick = async () => {
+    const choice = document.querySelector('input[name="decl"]:checked')?.value;
+    if (!choice) { $('#declState').textContent = 'اختر التأكيد أو تسجيل الخطر أولاً.'; return; }
+    const note = $('#declNote').value.trim();
+    if (choice === 'risk' && !note) { $('#declState').textContent = 'اكتب وصف الخطر المعروف باختصار.'; return; }
+    a.declaration = { confirmed: choice === 'ok', knownRisk: choice === 'risk', note, at: new Date().toISOString(), by: user?.email || '' };
+    save(); backupLocal();
+    audit(choice === 'ok' ? 'تأكيد مقيّم قبل الإصدار: لا خطر معروف غير مسجل' : 'تسجيل خطر معروف قبل الإصدار', a.id + (note ? ': ' + note : ''));
+    let dbNote = '';
+    if (isConfigured() && user?.token) {
+      try { await dbCall((t) => db.updateDeclaration(t, a.id, a.declaration)); }
+      catch (err) { dbNote = ' حُفظ محلياً؛ حفظه في القاعدة يحتاج ترحيل عمود التأكيد (' + err.message + ').'; }
+    }
+    $('#declState').textContent = 'حُفظ التأكيد.' + dbNote;
+    setTimeout(() => renderAssessment(a.id), dbNote ? 2500 : 400);
+  };
   $('#excel').onclick = () => {
-    const rows = [['شركة VANTAGE 360 — خدمة تقييم تميز المدارس', ''], ['تقرير مستوى التميز', school?.name || ''], ['المستوى الكلي', r.overall ?? 'غير مكتمل'], ['التصنيف', r.band || ''], ['النضج', r.maturity ?? ''], ['النتائج', r.results ?? ''], ['اكتمال الأدلة %', r.evidenceRate], ['قابل للإصدار النهائي', r.reportable ? 'نعم' : 'لا — مسودة'], ['المنهجية', r.methodology], [],
+    const rows = [['شركة VANTAGE 360 — خدمة تقييم تميز المدارس', ''], ['تقرير مستوى التميز', school?.name || ''], ['المستوى الكلي', r.overall ?? 'غير مكتمل'], ['التصنيف', r.band || ''], ['النضج', r.maturity ?? ''], ['النتائج', r.results ?? ''], ['اكتمال الأدلة %', r.evidenceRate], ['ثقة الحكم', r.confidence.level + ' — ' + r.confidence.basis], ['شهادة المستوى التقديرية', r.certificate.eligible ? 'مؤهلة للمنح' : 'غير ممنوحة: ' + r.certificate.reasons.join('؛ ')], ['قابل للإصدار النهائي', r.reportable ? 'نعم' : 'لا — مسودة'], ['المنهجية', r.methodology], [],
       ['الرمز','المجال','المعيار','المؤشر','النوع','المستوى','الدليل','الحكم'],
       ...INDICATORS.map((i) => [i.c, i.domainName, i.standardName, i.n, i.t, a.entries[i.c]?.level || '', a.entries[i.c]?.evidence || '', a.entries[i.c]?.judgment || ''])];
     const xml = `<?xml version="1.0"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Worksheet ss:Name="VANTAGE360"><Table>${rows.map((row) => `<Row>${row.map((c) => `<Cell><Data ss:Type="String">${esc(c)}</Data></Cell>`).join('')}</Row>`).join('')}</Table></Worksheet></Workbook>`;

@@ -32,8 +32,8 @@ test('all 160 cards present in-app with six distinct reference descriptors', () 
 });
 
 test('synthetic cohort diverges radically and bands follow the score', () => {
-  const excellent = scoreAssessment(INDICATORS, mk((i) => 5 + (hash(i.c) % 2)));
-  const medium = scoreAssessment(INDICATORS, mk((i) => 3 + (hash(i.c) % 2)));
+  const excellent = scoreAssessment(INDICATORS, mk((i) => 5 + (hash(i.c) % 2)), { declaration: { confirmed: true } });
+  const medium = scoreAssessment(INDICATORS, mk((i) => 3 + (hash(i.c) % 2)), { declaration: { confirmed: true } });
   const weak = scoreAssessment(INDICATORS, mk((i) => 1 + (hash(i.c) % 2)));
   assert.equal(excellent.overall, 90); assert.equal(excellent.band, 'المدرسة الرائدة');
   assert.equal(medium.overall, 50); assert.equal(medium.band, 'ممارس');
@@ -63,7 +63,7 @@ test('SS-01-04 above level 4 needs a named external reference', () => {
   assert.equal(blocked.reportable, false);
   assert.ok(blocked.blockers.some((b) => b.includes('SS-01-04')));
   entries['SS-01-04'].evidence = 'مقارنة بمرجع وطني موثق بتاريخه';
-  assert.equal(scoreAssessment(INDICATORS, entries).reportable, true);
+  assert.equal(scoreAssessment(INDICATORS, entries, { declaration: { confirmed: true } }).reportable, true);
 });
 
 test('raising any single indicator never lowers the overall score', () => {
