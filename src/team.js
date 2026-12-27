@@ -214,21 +214,28 @@ export const PACKAGE_ITEMS = {
   requirements: 'قائمة متطلبات التقييم المطلوب توفيرها',
   portal: 'رابط بوابة العميل',
   agreement: 'اتفاقية العمل والتفويض لقبولها إلكترونياً',
+  plan: 'خطة رفع الفجوات ومتابعتها',
 };
 
 export function buildClientPackage({ school, profile = {}, items = [], portalLink = '', result = null } = {}) {
-  const chosen = items.filter((i) => PACKAGE_ITEMS[i]);
+  // Only what the sender explicitly chose this time; nothing is added
+  // by default, and unchosen items never leak into subject or body.
+  const chosen = [...new Set(items.filter((i) => PACKAGE_ITEMS[i]))];
+  const labels = chosen.map((i) => PACKAGE_ITEMS[i].replace(/ \(PDF.*$/, ''));
   const lines = chosen.map((i) => `- ${PACKAGE_ITEMS[i]}${i === 'portal' && portalLink ? ': ' + portalLink : ''}`);
-  const subject = `VANTAGE 360 — ${school?.name || profile.school_name || 'مدرستكم'}: تقرير ومتطلبات تقييم التميز`;
+  const subject = `VANTAGE 360 — ${school?.name || profile.school_name || 'مدرستكم'}: ${labels.join('، ')}`;
+  const showResult = chosen.some((i) => ['report', 'certificate', 'plan'].includes(i));
   const body = [
     `السلام عليكم ورحمة الله وبركاته،`,
     ``,
     `يسر شركة VANTAGE 360 أن ترسل إليكم ما يلي بشأن تقييم مستوى تميز ${school?.name || profile.school_name || 'مدرستكم'}:`,
     ...lines,
-    ...(result?.overall !== null && result?.overall !== undefined
+    ...(showResult && result?.overall !== null && result?.overall !== undefined
       ? ['', `نتيجة التقييم: مستوى التميز ${result.overall} من 100 — التصنيف «${result.band || ''}».`] : []),
     ``,
-    `رابط البوابة خاص بمدرستكم وحدها، فنرجو عدم مشاركته. ولأي استفسار يسعدنا تواصلكم مع منسق التقييم.`,
+    ...(chosen.includes('portal')
+      ? [`رابط البوابة خاص بمدرستكم وحدها، فنرجو عدم مشاركته. ولأي استفسار يسعدنا تواصلكم مع منسق التقييم.`]
+      : [`لأي استفسار يسعدنا تواصلكم مع منسق التقييم.`]),
     ``,
     `مع خالص التقدير،`,
     `شركة VANTAGE 360 — خدمة تقييم تميز المدارس`,

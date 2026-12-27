@@ -575,9 +575,9 @@ function renderAssessment(id) {
     <button id="agreementPrint" class="ghost">عرض الاتفاقية وطباعتها</button></p>
     <div id="agreementBox"></div></div>
     <div class="noprint card" id="sendCard"><h2>إرسال للعميل</h2>
-    <p class="muted">لعميل لا يرغب بدخول البرنامج: جهّز الحزمة والرسالة، افتح بريدك بها جاهزة وأرفق ملفات PDF المطبوعة، ثم أكّد الإرسال هنا ليُسجل. البرنامج نفسه لا يرسل بريداً، فلا يُدّعى إرسال لم يحدث.</p>
-    ${Object.entries(PACKAGE_ITEMS).map(([k, label]) => `<label><input type="checkbox" class="pkgItem" value="${k}" ${['report', 'portal'].includes(k) ? 'checked' : ''} style="width:auto"> ${label}</label><br>`).join('')}
-    <p><button id="pkgBuild">تجهيز الحزمة والرسالة</button> <span id="sendState"></span></p>
+    <p class="muted">اختر في كل مرة ما تريد إرساله فقط — لا شيء مختار افتراضياً، والرسالة والسجل يشملان اختيارك وحده. ثم افتح بريدك بالرسالة جاهزة وأرفق ملفات PDF المختارة، وأكّد الإرسال هنا ليُسجل. البرنامج نفسه لا يرسل بريداً، فلا يُدّعى إرسال لم يحدث.</p>
+    ${Object.entries(PACKAGE_ITEMS).map(([k, label]) => `<label><input type="checkbox" class="pkgItem" value="${k}" style="width:auto"> ${label}</label><br>`).join('')}
+    <p><button id="pkgBuild" disabled>تجهيز الرسالة بالمختار فقط</button> <span id="sendState">اختر عنصراً واحداً على الأقل.</span></p>
     <div id="pkgBox"></div>
     <div id="sendLogBox"></div></div>
   </section>
@@ -894,6 +894,13 @@ function renderAssessment(id) {
       } catch (err) { agrState.textContent = 'تعذر إعداد الاتفاقية: طبّق ترحيل الفريق أولاً (' + err.message + ')'; }
     };
     $('#agreementPrint').onclick = () => { showAgreement(); $('#agreementBox').scrollIntoView({ behavior: 'smooth' }); };
+    const syncPkgChoice = () => {
+      const n = document.querySelectorAll('.pkgItem:checked').length;
+      $('#pkgBuild').disabled = n === 0;
+      $('#sendState').textContent = n ? `المختار: ${n} — الرسالة والسجل لهذا الاختيار فقط.` : 'اختر عنصراً واحداً على الأقل.';
+      $('#pkgBox').innerHTML = '';
+    };
+    document.querySelectorAll('.pkgItem').forEach((x) => x.onchange = syncPkgChoice);
     $('#pkgBuild').onclick = () => {
       const profile = readProfile();
       const items = [...document.querySelectorAll('.pkgItem:checked')].map((x) => x.value);
@@ -905,7 +912,7 @@ function renderAssessment(id) {
         <p><a href="${pkg.mailto}"><button type="button">فتح بريدي بالرسالة جاهزة</button></a>
         <button class="ghost" id="pkgCopy">نسخ الرسالة</button>
         <button class="ghost" id="pkgConfirm">أرسلتها فعلاً — سجّل الإرسال</button></p>
-        <p class="muted">أرفق ملفات PDF من طباعة التقرير والشهادة قبل الإرسال. لا يُسجل شيء حتى تؤكد أنك أرسلت.</p>`;
+        <p class="muted">${pkg.items.some((i) => ['report', 'certificate'].includes(i)) ? 'أرفق ملفات PDF المختارة قبل الإرسال. ' : ''}لا يُسجل شيء حتى تؤكد أنك أرسلت، والسجل للمختار فقط: ${pkg.items.map((i) => PACKAGE_ITEMS[i]).join('، ')}.</p>`;
       $('#pkgCopy').onclick = async () => {
         try { await navigator.clipboard.writeText($('#pkgBody').value); $('#sendState').textContent = 'نُسخت الرسالة.'; }
         catch { $('#pkgBody').select(); document.execCommand('copy'); }
