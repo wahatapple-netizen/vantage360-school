@@ -138,8 +138,10 @@ footer{text-align:center;color:#5a6a82;padding:20px;font-size:13px}
 .cert-title{color:var(--brand);font-size:38px;margin:14px 0 4px}
 .cert-title::after{content:'';display:block;width:120px;height:3px;background:var(--beige);margin:10px auto 0;border-radius:2px}
 .cert-line{margin:14px 0 0;font-size:17px}
-.cert-school{color:var(--brand);font-size:34px;font-weight:800;margin:6px 0}
-.cert-body{font-size:17px;line-height:1.9;max-width:92%;margin:8px auto}
+.cert-school{color:var(--brand);font-size:34px;font-weight:800;line-height:1.55;margin:10px auto 14px;padding:2px 12px 6px;max-width:96%;overflow-wrap:break-word;text-wrap:balance}
+.cert-school-long{font-size:27px;line-height:1.6}
+.cert-school-xlong{font-size:22px;line-height:1.65}
+.cert-body{font-size:17px;line-height:1.9;max-width:92%;margin:14px auto 8px}
 .cert-meta{display:flex;justify-content:center;gap:56px;flex-wrap:wrap;margin:20px 0 6px}
 .cert-meta small{display:block;color:#5a7267;font-weight:700}
 .cert-meta strong{color:var(--brand);font-size:17px}

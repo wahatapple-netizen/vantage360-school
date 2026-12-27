@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DOMAINS, INDICATORS } from '../src/data.js';
 import { awardBand, confidenceOf, scoreAssessment, validUntil } from '../src/scoring.js';
-import { buildCertificate, buildReport, certificateNumber } from '../src/report.js';
+import { buildCertificate, buildReport, certificateNumber, certSchoolClass } from '../src/report.js';
 
 const CONFIRMED = { declaration: { confirmed: true } };
 // Entries at a level per domain, evidence varied and specific.
@@ -91,6 +91,12 @@ test('certificate: granted with safe wording, number, validity, logo; draft othe
     assert.ok(html.includes(s), `missing: ${s}`);
   }
   assert.ok(html.includes('data:image/png;base64,'));
+  // Long name must use the shrunken, safely-spaced certificate class.
+  assert.ok(html.includes('class="cert-school cert-school-long"'));
+  assert.equal(certSchoolClass('مدرسة النور'), 'cert-school');
+  assert.equal(certSchoolClass('مدرسة النور الافتراضية — بيانات تجريبية'), 'cert-school cert-school-long');
+  assert.equal(certSchoolClass('مدارس المنارات المستقبلية الأهلية للبنين والبنات — فرع شمال الرياض التجريبي'),
+    'cert-school cert-school-xlong');
   assert.equal(certificateNumber({ school, assessment }), certificateNumber({ school, assessment }));
   const draft = buildCertificate({
     school, assessment, indicators: INDICATORS, domains: DOMAINS,
