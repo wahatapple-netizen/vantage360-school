@@ -94,6 +94,25 @@ export async function requestPasswordRecovery(email) {
   if (!r.ok) throw new Error('تعذر إرسال رسالة الاستعادة الآن.');
 }
 
+// Public client-portal read: anonymous, one assessment only, through
+// the portal_get RPC. Returns the payload or null for an invalid,
+// revoked or expired token; throws with status when the portal
+// migration has not been applied yet, so the page can say so plainly.
+export async function fetchPortal(token) {
+  const r = await fetch(`${config.supabaseUrl}/rest/v1/rpc/portal_get`, {
+    method: 'POST',
+    headers: {
+      apikey: config.supabaseAnonKey,
+      Authorization: `Bearer ${config.supabaseAnonKey}`,
+      'Content-Type': 'application/json',
+      'Accept-Profile': 'vantage360',
+      'Content-Profile': 'vantage360',
+    },
+    body: JSON.stringify({ p_token: token }),
+  });
+  return handleRestResponse(r);
+}
+
 export const db = {
   listSchools: (token) => rest('schools?select=*&order=created_at', { token }),
   createSchool: (token, school) => rest('schools', { method: 'POST', token, body: school, prefer: 'return=representation' }).then((r) => r?.[0] || school),
@@ -107,6 +126,18 @@ export const db = {
   listEntries: (token, assessmentId) => rest(`entries?select=*&assessment_id=eq.${assessmentId}`, { token }),
   upsertEntry: (token, entry) => rest('entries?on_conflict=assessment_id,indicator_code', {
     method: 'POST', token, body: entry, prefer: 'resolution=merge-duplicates,return=minimal',
+  }),
+  // Client portal links: the assessor stores only the token hash;
+  // needs migration 20261227020000_vantage360_portal.sql in Supabase.
+  listPortalLinks: (token, assessmentId) => rest(
+    `portal_links?select=id,assessment_id,created_at,revoked_at,expires_at&assessment_id=eq.${assessmentId}&order=created_at.desc`, { token }),
+  listAllPortalLinks: (token) => rest(
+    'portal_links?select=id,assessment_id,created_at,revoked_at,expires_at&order=created_at.desc', { token }),
+  createPortalLink: (token, row) => rest('portal_links', {
+    method: 'POST', token, body: row, prefer: 'return=representation',
+  }).then((r) => r?.[0] || row),
+  revokePortalLink: (token, id) => rest(`portal_links?id=eq.${id}`, {
+    method: 'PATCH', token, body: { revoked_at: new Date().toISOString() }, prefer: 'return=minimal',
   }),
   listAudit: (token) => rest('audit_log?select=*&order=created_at.desc&limit=200', { token }),
   insertAudit: (token, actor, action, detail) => rest('audit_log', {

@@ -159,3 +159,28 @@ footer{text-align:center;color:#5a6a82;padding:20px;font-size:13px}
   body.printing-cert #app>*:not(#certBox),
   body:not(.printing-report):has(#certBox .cert) #app>*:not(#certBox){display:none!important}
 }
+
+/* ===== Dashboard, reports, follow-up, library, client portal ===== */
+nav{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+.dash-card small{display:block;color:#5a6a82;font-weight:700}
+.dash-card .big{font-size:34px;color:#045340}
+.dash-filters{align-items:end}
+.dash-actions{white-space:nowrap}
+.dash-actions button{padding:5px 10px;margin-inline-end:4px}
+.tag-virtual{background:#fff4e5;border:1px solid #f0c98a;color:#7a5200;border-radius:999px;padding:1px 9px;font-size:12px;font-weight:700;white-space:nowrap}
+.tag-state{border-radius:999px;padding:2px 11px;font-size:13px;font-weight:700;white-space:nowrap;background:#e8edf5;color:#16233a}
+.tag-issuable{background:#e2f2e6;color:#146c2e}
+.tag-documentation,.tag-declaration{background:#fff4e5;color:#7a5200}
+.tag-danger{background:#fdf0ec;color:#9c2b12}
+.expiry-warn{color:#9c2b12;font-weight:700}
+.alerts{line-height:2}
+.portal-shell{max-width:1080px;margin:0 auto}
+.portal-head{display:flex;gap:18px;align-items:center;background:linear-gradient(160deg,#033d2f,#045340 60%,#0a6b52);color:#fff;border-radius:16px;padding:22px 26px;margin-bottom:16px}
+.portal-head h1{margin:4px 0;font-size:32px}
+.portal-head .muted{color:#d7e8df}
+.portal-logo{height:96px;width:auto;max-width:240px;object-fit:contain;background:#fff;border-radius:12px;padding:6px 14px}
+.portal-kicker{color:#c8b48a;font-weight:700;margin:0}
+.portal-kpis .card{margin-bottom:0}
+.portal-kpis small{display:block;color:#5a6a82;font-weight:700}
+.portal-kpis .big{color:#045340}
+@media (max-width:760px){.portal-head{flex-direction:column;text-align:center}table{display:block;overflow-x:auto}}
