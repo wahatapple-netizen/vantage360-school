@@ -1,6 +1,8 @@
 import { DOMAINS, INDICATORS } from './data.js';
 import { scoreAssessment, METHODOLOGY_VERSION } from './scoring.js';
-import { loadConfig, isConfigured, signInRemote, refreshSession, requestPasswordRecovery, db } from './db.js';
+import { loadConfig, isConfigured, signInRemote, refreshSession, requestPasswordRecovery, fetchPortal, db } from './db.js';
+import { BAND_NAMES, dashboardRows, summarizeDashboard, filterRows, followUpItems, followUpSummary, dashboardAlerts } from './dashboard.js';
+import { generatePortalToken, hashPortalToken, portalUrl, parsePortalToken, buildPortalModel, renderPortalHtml } from './portal.js';
 import { withAuthRetry, isSessionExpiring, SESSION_EXPIRED_MESSAGE } from './session.js';
 import { entryCount as syncEntryCount, richestLocal, planUpload, syncStateAfter } from './syncState.js';
 import { buildReport, buildCertificate } from './report.js';
@@ -14,7 +16,9 @@ const store = {
   set: (k, v) => localStorage.setItem('v360:' + k, JSON.stringify(v)),
 };
 let user = store.get('user', null);
-let view = { name: 'home' };
+let view = { name: 'dashboard' };
+let dashFilter = { query: '', state: '', band: '' };
+const portalToken = parsePortalToken(location.hash, location.search);
 let sessionNotice = null;
 
 // Expired/unrefreshable session: return to the login page with a clear
@@ -54,8 +58,10 @@ function audit(action, detail) {
 function nav() {
   const h = document.querySelector('header strong');
   if (h && !h.querySelector('img')) h.innerHTML = `<img class="header-logo" src="${LOGO_DATA_URI}" alt="شعار VANTAGE 360">VANTAGE 360`;
-  $('#nav').innerHTML = user
-    ? `<button data-v="home">المؤسسات</button><button data-v="audit">سجل التدقيق</button><button data-v="logout" class="ghost">خروج (${esc(user.email)})</button>`
+  $('#nav').innerHTML = portalToken
+    ? '<span>بوابة العميل</span>'
+    : user
+    ? `<button data-v="dashboard">لوحة التحكم</button><button data-v="home">المؤسسات</button><button data-v="reports">التقارير والشهادات</button><button data-v="followup">متابعة خطط الرفع</button><button data-v="library">مكتبة الخدمة</button><button data-v="audit">سجل التدقيق</button><button data-v="logout" class="ghost">خروج (${esc(user.email)})</button>`
     : '';
   document.querySelectorAll('nav button').forEach((b) => b.onclick = () => {
     if (b.dataset.v === 'logout') { audit('تسجيل خروج', ''); user = null; store.set('user', null); }
@@ -201,6 +207,216 @@ function renderLogin() {
   };
 }
 
+function dashRowsHtml(rows) {
+  if (!rows.length) return '<p class="muted">لا تقييمات مطابقة.</p>';
+  return `<table><tr><th>المدرسة</th><th>التاريخ</th><th>الحالة</th><th>النتيجة</th><th>المستوى</th><th>ثقة الحكم</th><th>الصلاحية</th><th>فتح</th></tr>
+  ${rows.map((r) => `<tr>
+    <td>${esc(r.school.name)}${r.virtual ? ' <span class="tag-virtual">افتراضي تجريبي</span>' : ''}</td>
+    <td>${esc(r.assessment.date || '')}</td>
+    <td><span class="tag-state tag-${r.state.key}">${esc(r.state.label)}</span></td>
+    <td>${r.result.overall ?? '—'}</td>
+    <td>${esc(r.result.dangerGate ? 'مقيّد ببوابة خطر' : (r.result.band || '—'))}</td>
+    <td>${esc(r.result.confidence.level)}</td>
+    <td>${r.result.overall === null ? '—' : `<span class="${r.expiry.level !== 'ok' ? 'expiry-warn' : ''}">${esc(r.expiry.label)}</span>`}</td>
+    <td class="dash-actions"><button class="ghost" data-dash-open="${r.assessment.id}">التقييم</button>
+    <button class="ghost" data-dash-panel="report" data-dash-id="${r.assessment.id}">التقرير</button>
+    <button class="ghost" data-dash-panel="cert" data-dash-id="${r.assessment.id}">الشهادة</button></td>
+  </tr>`).join('')}</table>`;
+}
+
+function bindDashRows() {
+  document.querySelectorAll('[data-dash-open]').forEach((b) => b.onclick = () => { view = { name: 'assessment', id: b.dataset.dashOpen }; render(); });
+  document.querySelectorAll('[data-dash-panel]').forEach((b) => b.onclick = () => { view = { name: 'assessment', id: b.dataset.dashId, panel: b.dataset.dashPanel }; render(); });
+}
+
+function renderDashboard() {
+  const schools = store.get('schools', []);
+  const rows = dashboardRows(schools, store.get('assessments', []), INDICATORS, scoreAssessment);
+  const s = summarizeDashboard(schools, rows);
+  const card = (label, value, note = '') => `<div class="card dash-card"><small>${label}</small><div class="big">${value}</div>${note ? `<span class="muted">${note}</span>` : ''}</div>`;
+  $('#app').innerHTML = `
+  <section class="card"><h1>لوحة تحكم فريق التقييم</h1>
+    <p class="muted">الأرقام الرئيسة للمدارس الحقيقية فقط؛ الافتراضي التجريبي منفصل وموسوم دائماً حتى لا يضخّم أي متوسط.</p>
+    <div class="grid">
+      ${card('المؤسسات', s.institutions.real, s.institutions.virtual ? `+ ${s.institutions.virtual} افتراضية تجريبية` : '')}
+      ${card('التقييمات', s.assessments.real, s.assessments.virtual ? `+ ${s.assessments.virtual} افتراضية تجريبية` : '')}
+      ${card('قابلة للإصدار', s.issuable)}
+      ${card('قيد التوثيق', s.documentation)}
+      ${card('غير مكتملة', s.incomplete)}
+      ${card('بانتظار تأكيد مقيّم', s.declaration)}
+      ${s.danger ? card('مقيّدة ببوابة خطر', s.danger) : ''}
+      ${card('متوسط نتائج الحقيقية', s.averageOverall ?? '—', s.averageVirtual !== null ? `متوسط الافتراضية وحده ${s.averageVirtual}` : '')}
+      ${s.expiringSoon ? card('صلاحيات تنتهي قريباً أو انتهت', s.expiringSoon, 'تحتاج جدولة إعادة تقييم') : ''}
+    </div>
+    ${(() => { const alerts = dashboardAlerts(rows); return alerts.length ? `<h2>تنبيهات تحتاج إجراء</h2><ul class="alerts">${alerts.map((al) => `<li><button class="ghost" data-dash-open="${al.assessmentId}">فتح</button> ${esc(al.text)}</li>`).join('')}</ul>` : '<p class="muted">لا تنبيهات صلاحية أو بوابة خطر أو تأكيد معلّق على المدارس الحقيقية.</p>'; })()}
+    <h2>توزيع مستويات المدارس الحقيقية</h2>
+    <div class="grid">${BAND_NAMES.map((b) => card(b, s.bandDistribution[b],
+      s.bandDistributionVirtual[b] ? `+ ${s.bandDistributionVirtual[b]} افتراضية` : '')).join('')}</div>
+  </section>
+  <section class="card"><h2>أحدث التقييمات</h2>
+    <div class="grid dash-filters">
+      <div><label>بحث شامل</label><input id="dashQuery" value="${esc(dashFilter.query)}" placeholder="اسم أو مدينة أو حالة أو مستوى أو تاريخ"></div>
+      <div><label>الحالة</label><select id="dashState">
+        <option value="">كل الحالات</option>
+        ${[['incomplete', 'غير مكتمل'], ['documentation', 'بانتظار توثيق'], ['declaration', 'بانتظار تأكيد مقيّم'], ['danger', 'مقيّد ببوابة خطر'], ['issuable', 'قابل للإصدار']]
+          .map(([k, l]) => `<option value="${k}" ${dashFilter.state === k ? 'selected' : ''}>${l}</option>`).join('')}
+      </select></div>
+      <div><label>المستوى</label><select id="dashBand">
+        <option value="">كل المستويات</option>
+        ${BAND_NAMES.map((b) => `<option value="${b}" ${dashFilter.band === b ? 'selected' : ''}>${b}</option>`).join('')}
+      </select></div>
+    </div>
+    <div id="dashRows">${dashRowsHtml(filterRows(rows, dashFilter))}</div>
+  </section>`;
+  const refresh = () => { $('#dashRows').innerHTML = dashRowsHtml(filterRows(rows, dashFilter)); bindDashRows(); };
+  $('#dashQuery').oninput = (e) => { dashFilter.query = e.target.value; refresh(); };
+  $('#dashState').onchange = (e) => { dashFilter.state = e.target.value; refresh(); };
+  $('#dashBand').onchange = (e) => { dashFilter.band = e.target.value; refresh(); };
+  bindDashRows();
+}
+
+// Public client portal: reached only with a valid per-assessment link.
+// No login, no navigation, no other school reachable from here.
+async function renderPortalPage() {
+  nav();
+  $('#app').innerHTML = '<section class="card"><h1>بوابة العميل</h1><p>جارٍ التحقق من رابط البوابة…</p></section>';
+  await loadConfig();
+  if (!isConfigured()) {
+    $('#app').innerHTML = '<section class="card warn"><h1>بوابة العميل غير متاحة حالياً</h1><p>قاعدة البيانات غير مربوطة بعد؛ تواصل مع فريق VANTAGE 360.</p></section>';
+    return;
+  }
+  let payload;
+  try { payload = await fetchPortal(portalToken); }
+  catch (err) {
+    $('#app').innerHTML = `<section class="card warn"><h1>بوابة العميل غير مفعّلة بعد</h1><p>تعذر قراءة بيانات البوابة (${esc(err.message)}). قد يحتاج تفعيل البوابة خطوة إعداد لدى مدير المنصة؛ تواصل مع فريق VANTAGE 360.</p></section>`;
+    return;
+  }
+  if (!payload) {
+    $('#app').innerHTML = '<section class="card warn"><h1>رابط بوابة غير صالح</h1><p>هذا الرابط غير صحيح أو أُلغي أو انتهت صلاحيته. اطلب رابطاً جديداً من فريق VANTAGE 360.</p></section>';
+    return;
+  }
+  const school = payload.school;
+  const assessment = { id: payload.assessment.id, date: payload.assessment.date, entries: payload.entries || {}, declaration: payload.assessment.declaration || undefined };
+  const result = scoreAssessment(INDICATORS, assessment.entries, { declaration: assessment.declaration });
+  const model = buildPortalModel({ school, assessment, indicators: INDICATORS, domains: DOMAINS, result });
+  $('#app').innerHTML = renderPortalHtml(model) + '<div id="reportBox"></div><div id="certBox"></div>';
+  const printWith = (cls, fill) => {
+    fill();
+    document.body.classList.add(cls);
+    const done = () => { document.body.classList.remove(cls); window.removeEventListener('afterprint', done); };
+    window.addEventListener('afterprint', done);
+    window.print();
+  };
+  const fillReport = () => { $('#reportBox').innerHTML = buildReport({ school, assessment, indicators: INDICATORS, domains: DOMAINS, result }); };
+  const fillCert = () => { $('#certBox').innerHTML = buildCertificate({ school, assessment, indicators: INDICATORS, domains: DOMAINS, result }); };
+  $('#portalReport').onclick = () => { fillReport(); $('#reportBox').scrollIntoView({ behavior: 'smooth' }); };
+  $('#portalPrint').onclick = () => printWith('printing-report', fillReport);
+  $('#portalCert').onclick = () => { fillCert(); $('#certBox').scrollIntoView({ behavior: 'smooth' }); };
+  $('#portalCertPrint').onclick = () => printWith('printing-cert', fillCert);
+}
+
+function currentRows() {
+  return dashboardRows(store.get('schools', []), store.get('assessments', []), INDICATORS, scoreAssessment);
+}
+
+// Reports & certificates: everything issuable in one place, with each
+// assessment's client-portal link status. Portal status needs the
+// database; before its migration the section says so plainly.
+function renderReports() {
+  const rows = currentRows();
+  const issuable = rows.filter((r) => r.state.key === 'issuable' || r.result.certificate.eligible);
+  const pending = rows.filter((r) => !issuable.includes(r));
+  const rowHtml = (r) => `<tr>
+    <td>${esc(r.school.name)}${r.virtual ? ' <span class="tag-virtual">افتراضي تجريبي</span>' : ''}</td>
+    <td>${esc(r.assessment.date || '')}</td><td>${r.result.overall ?? '—'}</td>
+    <td>${esc(r.result.dangerGate ? 'مقيّد ببوابة خطر' : (r.result.band || '—'))}</td>
+    <td>${r.result.certificate.eligible ? 'مؤهلة للمنح' : 'غير ممنوحة: ' + esc(r.result.certificate.reasons.join('؛ '))}</td>
+    <td>${r.result.overall === null ? '—' : esc(r.expiry.label)}</td>
+    <td data-portal-status="${r.assessment.id}" class="muted">جارٍ التحقق…</td>
+    <td class="dash-actions"><button class="ghost" data-dash-panel="report" data-dash-id="${r.assessment.id}">التقرير</button>
+    <button class="ghost" data-dash-panel="cert" data-dash-id="${r.assessment.id}">الشهادة</button>
+    <button class="ghost" data-dash-panel="portal" data-dash-id="${r.assessment.id}">رابط البوابة</button></td></tr>`;
+  $('#app').innerHTML = `
+  <section class="card"><h1>التقارير والشهادات</h1>
+    <p class="muted">القابلة للإصدار أولاً. شهادة المستوى تقديرية من الشركة بمنهجيتها الداخلية، ليست ISO ولا اعتماداً رسمياً.</p>
+    ${issuable.length ? `<table><tr><th>المدرسة</th><th>التاريخ</th><th>النتيجة</th><th>المستوى</th><th>الشهادة</th><th>الصلاحية</th><th>رابط بوابة العميل</th><th>فتح</th></tr>${issuable.map(rowHtml).join('')}</table>`
+      : '<p>لا تقارير قابلة للإصدار بعد.</p>'}
+  </section>
+  ${pending.length ? `<section class="card"><h2>لم تصل للإصدار بعد</h2>
+    <table><tr><th>المدرسة</th><th>الحالة</th><th>اكتمال التقييم</th><th>اكتمال الدليل والحكم</th><th>فتح</th></tr>
+    ${pending.map((r) => `<tr><td>${esc(r.school.name)}${r.virtual ? ' <span class="tag-virtual">افتراضي تجريبي</span>' : ''}</td>
+      <td>${esc(r.state.label)}</td><td>${r.result.completeness}%</td><td>${r.result.evidenceRate}%</td>
+      <td><button class="ghost" data-dash-open="${r.assessment.id}">التقييم</button></td></tr>`).join('')}
+    </table></section>` : ''}`;
+  bindDashRows();
+  const setStatus = (text) => document.querySelectorAll('[data-portal-status]').forEach((el) => { el.textContent = text; });
+  if (!isConfigured() || !user?.token) { setStatus('يحتاج دخولاً بحساب حقيقي'); return; }
+  dbCall((t) => db.listAllPortalLinks(t)).then((links) => {
+    document.querySelectorAll('[data-portal-status]').forEach((el) => {
+      const active = (links || []).find((l) => l.assessment_id === el.dataset.portalStatus && !l.revoked_at);
+      el.textContent = active ? `رابط فعال منذ ${(active.created_at || '').slice(0, 10)}` : 'لا رابط بعد';
+    });
+  }).catch(() => setStatus('بوابة العميل غير مفعّلة بعد — يحتاج ترحيل البوابة في Supabase'));
+}
+
+function renderFollowup() {
+  const items = followUpItems(currentRows(), INDICATORS);
+  const s = followUpSummary(items);
+  $('#app').innerHTML = `
+  <section class="card"><h1>متابعة خطط الرفع</h1>
+    <p class="muted">بنود أولويات كل تقييم مكتمل، المستحق أولاً. التحقق يكون بإعادة تقييم المؤشر بدليل جديد. الأرقام للمدارس الحقيقية؛ الافتراضي موسوم.</p>
+    <div class="grid">
+      <div class="card dash-card"><small>مستحقة الآن</small><div class="big">${s.due}</div></div>
+      <div class="card dash-card"><small>يقترب موعدها</small><div class="big">${s.soon}</div></div>
+      <div class="card dash-card"><small>قيد المتابعة</small><div class="big">${s.planned}</div></div>
+      ${s.virtualDue ? `<div class="card dash-card"><small>مستحقة افتراضية تجريبية</small><div class="big">${s.virtualDue}</div></div>` : ''}
+    </div>
+    ${items.length ? `<table><tr><th>المدرسة</th><th>البند</th><th>المجال</th><th>الأفق</th><th>المسؤول</th><th>مقياس التحقق</th><th>الحالة</th><th>فتح</th></tr>
+    ${items.map((i) => `<tr><td>${esc(i.school.name)}${i.virtual ? ' <span class="tag-virtual">افتراضي</span>' : ''}</td>
+      <td>${esc(i.name)}</td><td>${esc(i.domainName)}</td><td>${esc(i.horizon)}</td><td>${esc(i.owner)}</td>
+      <td>${esc(i.measure)}</td><td><span class="tag-state tag-${i.status.key === 'due' ? 'danger' : i.status.key === 'soon' ? 'documentation' : 'issuable'}">${esc(i.status.label)}</span></td>
+      <td><button class="ghost" data-dash-open="${i.assessmentId}">التقييم</button></td></tr>`).join('')}</table>`
+      : '<p>لا بنود متابعة بعد؛ تظهر بعد أول تقييم مكتمل.</p>'}
+  </section>`;
+  bindDashRows();
+}
+
+// Service library: the delivery kit and assessor guide in short form,
+// inside the app, so any assessor finds the rules without hunting
+// files. Full Word/PDF documents remain with the owner.
+function renderLibrary() {
+  const actors = [...new Set(store.get('audit', []).map((e) => e.actor).filter((x) => x && x !== '—'))];
+  $('#app').innerHTML = `
+  <section class="card"><h1>مكتبة الخدمة</h1>
+    <p class="muted">مرجع سريع داخل البرنامج. الوثائق الكاملة (حقيبة تقديم الخدمة ودليل تأهيل المقيّمين Word/PDF) لدى مدير المنصة.</p>
+    <div class="grid">
+      <div class="card"><h2>حقيبة تقديم الخدمة</h2><ul>
+        <li>قائمة متطلبات عميل مرمزة (54 متطلباً) تُرسل قبل الزيارة وتتابع الاستلام</li>
+        <li>جدول زيارة مكثفة: يوم واحد أو يومان بالساعة</li>
+        <li>ستة أدلة مقابلات بحسب الدور، ونموذج ملاحظة صفية وميدانية</li>
+        <li>سجل أدلة مرمز EV-### ومحاضر افتتاح وختام وموافقة وسرية</li>
+        <li>قائمة جودة قبل الإصدار وأجندة عرض النتائج ومتابعة خطة الرفع</li></ul></div>
+      <div class="card"><h2>دليل تأهيل المقيّمين</h2><ul>
+        <li>قراءة بطاقة المؤشر، جمع الأدلة وتثليثها، الحكم بالمستويات 1–6</li>
+        <li>قواعد المنح والبوابات وثقة الحكم وصلاحية السنة</li>
+        <li>6 حالات معايرة بأجوبة نموذجية واختبار تأهيل حدّه 80 من 100</li>
+        <li>مسار الاعتماد: متدرب ← مقيّم مشارك ← مقيّم معتمد ← تجديد سنوي</li>
+        <li>أخلاقيات وتضارب مصالح ومراجعة جودة قبل كل إصدار</li></ul></div>
+      <div class="card"><h2>قواعد لا تُكسر</h2><ul>
+        <li>لا تقرير نهائياً قبل 160 مؤشراً بدليل وحكم لكل مؤشر</li>
+        <li>لا مستوى مرتفعاً مع بوابة خطر أو مجال دون حدّه الأدنى</li>
+        <li>القالب صياغة مساعدة، لا دليل؛ ودليل لكل مجال، لا نص واحد للكل</li>
+        <li>الشهادة تقديرية من الشركة؛ ليست ISO ولا اعتماداً رسمياً</li>
+        <li>رابط بوابة العميل ككلمة مرور: لمدرسة واحدة، ويُلغى عند الحاجة</li></ul></div>
+      <div class="card"><h2>فريق التقييم</h2>
+        <p>الحسابات بدعوة مدير المنصة فقط، ولا تسجيل ذاتياً. من ظهر في سجل تدقيق هذا المتصفح:</p>
+        ${actors.length ? `<ul>${actors.map((x) => `<li dir="ltr">${esc(x)}</li>`).join('')}</ul>` : '<p class="muted">لا نشاط مسجلاً بعد في هذا المتصفح.</p>'}
+        <p class="muted">إدارة الحسابات والصلاحيات من Supabase لدى مدير المنصة.</p></div>
+    </div>
+    <p class="muted">مرحلة لاحقة عند الحاجة، لا الآن: إدارة علاقات عملاء كاملة وفوترة ومدفوعات.</p>
+  </section>`;
+}
+
 function renderHome() {
   const schools = store.get('schools', []);
   const assessments = store.get('assessments', []);
@@ -307,6 +523,13 @@ function renderAssessment(id) {
     <button id="cert" class="ghost">شهادة المستوى التقديرية</button>
     <button id="certPrint" class="ghost">طباعة الشهادة</button></p>
     ${r.certificate.eligible ? '' : `<p class="muted noprint">الشهادة غير ممنوحة بعد: ${r.certificate.reasons.map(esc).join('؛ ')}.</p>`}
+    <div class="noprint card" id="portalCard"><h2>بوابة العميل</h2>
+    <p>رابط خاص بهذا التقييم وحده ترسله للمدرسة لترى تقريرها وشهادتها وخطة الرفع ومتابعتها، دون دخول لفريق التقييم ودون رؤية أي مدرسة أخرى. الرابط ككلمة مرور: لا تنشره، ويمكنك إلغاؤه أو تجديده في أي وقت فيموت الرابط القديم فوراً. لا يُخزَّن الرابط نفسه في القاعدة، بل بصمته فقط، فلا يظهر للنسخ إلا لحظة توليده.</p>
+    <p id="portalState" class="muted">جارٍ التحقق من رابط البوابة…</p>
+    <p id="portalLinkBox" hidden><input id="portalLink" readonly dir="ltr" aria-label="رابط بوابة العميل">
+    <button id="portalCopy" class="ghost">نسخ الرابط</button></p>
+    <p><button id="portalGen">توليد رابط بوابة</button>
+    <button id="portalRevoke" class="ghost" hidden>إلغاء الرابط الفعال</button></p></div>
   </section>
   <section class="card"><h2>المجالات الثمانية</h2><table>
     <tr><th>المجال</th><th>الوزن</th><th>المقيّم</th><th>الدرجة</th></tr>
@@ -493,6 +716,67 @@ function renderAssessment(id) {
     $('#declState').textContent = 'حُفظ التأكيد.' + dbNote;
     setTimeout(() => renderAssessment(a.id), dbNote ? 2500 : 400);
   };
+  // Client-portal link management for this assessment only.
+  (() => {
+    const state = $('#portalState'), gen = $('#portalGen'), revoke = $('#portalRevoke');
+    if (!state) return;
+    if (!isConfigured() || !user?.token) {
+      state.textContent = 'بوابة العميل تحتاج الدخول بحساب حقيقي وقاعدة بيانات مربوطة.';
+      gen.disabled = true; return;
+    }
+    let active = null;
+    const migrationNote = (err) => `بوابة العميل غير مفعّلة بعد: طبّق ترحيل البوابة في Supabase أولاً (${err.message}).`;
+    const refreshLinks = async () => {
+      try {
+        const links = await dbCall((t) => db.listPortalLinks(t, a.id));
+        active = (links || []).find((l) => !l.revoked_at) || null;
+        state.textContent = active
+          ? `يوجد رابط بوابة فعال منذ ${(active.created_at || '').slice(0, 10)}. الرابط نفسه لا يُخزَّن ولا يمكن استرجاعه؛ إن ضاع فجدّده بزر التوليد فيموت القديم.`
+          : 'لا رابط بوابة فعال لهذا التقييم بعد.';
+        revoke.hidden = !active;
+        gen.textContent = active ? 'تجديد الرابط (يلغي القديم)' : 'توليد رابط بوابة';
+      } catch (err) { state.textContent = migrationNote(err); gen.disabled = true; }
+    };
+    gen.onclick = async () => {
+      gen.disabled = true; state.textContent = 'جارٍ توليد الرابط…';
+      try {
+        if (active) await dbCall((t) => db.revokePortalLink(t, active.id));
+        const token = generatePortalToken();
+        const tokenHash = await hashPortalToken(token);
+        await dbCall((t) => db.createPortalLink(t, {
+          assessment_id: a.id, token_hash: tokenHash, created_by: user.userId || null,
+        }));
+        audit('توليد رابط بوابة عميل', a.id);
+        $('#portalLink').value = portalUrl(location.origin, token);
+        $('#portalLinkBox').hidden = false;
+        state.textContent = 'انسخ الرابط الآن وأرسله للمدرسة وحدها؛ لن يظهر مرة أخرى لأن القاعدة تحفظ بصمته فقط.';
+        await refreshLinks();
+        $('#portalLinkBox').hidden = false;
+      } catch (err) { state.textContent = migrationNote(err); }
+      gen.disabled = false;
+    };
+    revoke.onclick = async () => {
+      if (!active) return;
+      revoke.disabled = true;
+      try {
+        await dbCall((t) => db.revokePortalLink(t, active.id));
+        audit('إلغاء رابط بوابة عميل', a.id);
+        $('#portalLinkBox').hidden = true;
+        await refreshLinks();
+      } catch (err) { state.textContent = migrationNote(err); }
+      revoke.disabled = false;
+    };
+    $('#portalCopy').onclick = async () => {
+      const input = $('#portalLink');
+      input.select();
+      try { await navigator.clipboard.writeText(input.value); state.textContent = 'نُسخ الرابط. أرسله للمدرسة وحدها وعامله ككلمة مرور.'; }
+      catch { document.execCommand('copy'); state.textContent = 'حُدد الرابط؛ انسخه الآن.'; }
+    };
+    refreshLinks();
+  })();
+  if (view.panel === 'report') { view.panel = null; $('#report').click(); }
+  if (view.panel === 'cert') { view.panel = null; $('#cert').click(); }
+  if (view.panel === 'portal') { view.panel = null; $('#portalCard')?.scrollIntoView({ behavior: 'smooth' }); }
   $('#excel').onclick = () => {
     const rows = [['شركة VANTAGE 360 — خدمة تقييم تميز المدارس', ''], ['تقرير مستوى التميز', school?.name || ''], ['المستوى الكلي', r.overall ?? 'غير مكتمل'], ['التصنيف', r.band || ''], ['النضج', r.maturity ?? ''], ['النتائج', r.results ?? ''], ['اكتمال الأدلة %', r.evidenceRate], ['ثقة الحكم', r.confidence.level + ' — ' + r.confidence.basis], ['شهادة المستوى التقديرية', r.certificate.eligible ? 'مؤهلة للمنح' : 'غير ممنوحة: ' + r.certificate.reasons.join('؛ ')], ['قابل للإصدار النهائي', r.reportable ? 'نعم' : 'لا — مسودة'], ['المنهجية', r.methodology], [],
       ['الرمز','المجال','المعيار','المؤشر','النوع','المستوى','الدليل','الحكم'],
@@ -514,9 +798,15 @@ function renderAudit() {
 
 function render() {
   nav();
+  if (portalToken) return renderPortalPage();
   if (!user) return renderLogin();
   if (view.name === 'assessment') return renderAssessment(view.id);
   if (view.name === 'audit') return renderAudit();
-  renderHome();
+  if (view.name === 'reports') return renderReports();
+  if (view.name === 'followup') return renderFollowup();
+  if (view.name === 'library') return renderLibrary();
+  if (view.name === 'home') return renderHome();
+  renderDashboard();
 }
-loadConfig().then(() => syncFromDb().catch(() => {})).finally(render); // sync failure renders as a visible banner, never silent
+if (portalToken) renderPortalPage();
+else loadConfig().then(() => syncFromDb().catch(() => {})).finally(render); // sync failure renders as a visible banner, never silent
