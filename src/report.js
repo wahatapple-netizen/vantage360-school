@@ -362,6 +362,16 @@ export function certificateNumber({ school, assessment }) {
   return `V360-SCH-${year}-${h.toString(36).toUpperCase().padStart(6, '0').slice(-6)}`;
 }
 
+// Long school names shrink on the certificate so Arabic descenders and
+// dots never collide with the body line below (observed overlap with
+// «مدرسة النور الافتراضية — بيانات تجريبية» at the default 34px).
+export function certSchoolClass(name) {
+  const len = [...String(name || '').trim()].length;
+  if (len > 48) return 'cert-school cert-school-xlong';
+  if (len > 26) return 'cert-school cert-school-long';
+  return 'cert-school';
+}
+
 // Appreciation certificate of level, in the owner's attached identity
 // (deep green #045340, mint, beige; logo watermark). Legally safe wording
 // is printed readably on the certificate itself, never hidden: it is the
@@ -388,7 +398,7 @@ export function buildCertificate({ school, assessment, indicators, domains, resu
       <p class="cert-org">منظومة فانتج 360 للتميز والجاهزية والتحول المدرسي — VANTAGE 360</p>
       <h1 class="cert-title">شهادة تقدير — ${esc(model.band.name)}</h1>
       <p class="cert-line">تقرّ شركة VANTAGE 360 بأن</p>
-      <p class="cert-school">${esc(school?.name || 'المدرسة')}</p>
+      <p class="${certSchoolClass(school?.name)}">${esc(school?.name || 'المدرسة')}</p>
       <p class="cert-body">قد حققت مستوى «${esc(model.band.name)}» بنتيجة ${result.overall} من 100، بناءً على تقييم مستقل وفق منهجية فانتج 360 (8 مجالات، 40 معياراً، 160 مؤشراً)، واكتملت أدلته وأحكامه بنسبة 100%، وثقة الحكم ${esc(result.confidence.level)}.${model.isVirtual ? ' <strong>بيانات افتراضية تجريبية — شهادة للتجربة والعرض، وليست لمدرسة حقيقية.</strong>' : ''}</p>
       <div class="cert-meta">
         <div><small>تاريخ التقييم</small><strong>${esc(model.date)}</strong></div>
