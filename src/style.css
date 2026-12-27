@@ -160,7 +160,28 @@ footer{text-align:center;color:#5a6a82;padding:20px;font-size:13px}
 .cert-draft .cert-logo{height:80px}
 @page cert{size:A4 landscape;margin:10mm;@top-center{content:none}@bottom-center{content:none}}
 @media print{
-  .cert-page{page:cert;border-radius:10px;margin:0;padding:16px 34px;break-after:avoid}
+  /* Certificate is exactly one A4 landscape page (297x210mm, 10mm
+     margins => 277x190mm printable). Screen sizes overflowed to a
+     second page, so print compacts every block and pins the sheet
+     height; overflow hidden is a last guard, sizing does the work. */
+  .cert-page{page:cert;border-radius:10px;margin:0;padding:8mm 12mm;height:188mm;max-height:188mm;overflow:hidden;break-inside:avoid;break-after:avoid;display:flex;align-items:center;justify-content:center}
+  .cert-inner{width:100%}
+  .cert-logo{height:58px}
+  .cert-draft .cert-logo{height:52px}
+  .cert-org{font-size:12.5px;margin-top:3px}
+  .cert-title{font-size:27px;margin:7px auto 2px}
+  .cert-title::after{margin-top:6px}
+  .cert-line{font-size:14.5px;margin-top:8px}
+  .cert-school{font-size:26px;line-height:1.45;margin:5px auto 7px;padding:1px 10px 3px}
+  .cert-school-long{font-size:22px;line-height:1.5}
+  .cert-school-xlong{font-size:18px;line-height:1.5}
+  .cert-body{font-size:14px;line-height:1.65;margin:7px 0 4px;padding:0 6%}
+  .cert-meta{margin:10px 0 3px}
+  .cert-meta strong{font-size:14.5px}
+  .cert-legal{font-size:12px;line-height:1.6;margin-top:9px;padding:8px 5% 0}
+  .cert-sign{margin-top:12px}
+  .cert-seal{width:62px;height:62px;padding-top:16px;font-size:11.5px}
+  .cert-sign-line small{margin-top:22px;padding-bottom:5px}
   .cert *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
   body.printing-cert #app>*:not(#certBox),
   body:not(.printing-report):has(#certBox .cert) #app>*:not(#certBox){display:none!important}

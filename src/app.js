@@ -2,7 +2,7 @@ import { DOMAINS, INDICATORS } from './data.js';
 import { scoreAssessment, METHODOLOGY_VERSION } from './scoring.js';
 import { loadConfig, isConfigured, signInRemote, refreshSession, requestPasswordRecovery, fetchPortal, acceptAgreement, db } from './db.js';
 import { ROLES, ASSIGNMENT_ROLES, currentMember, isOwner, can, visibleData, validateMemberInput, memberPerformance, CLIENT_FIELDS, validateClientProfile, agreementText, agreementNumber, validateAcceptance, PACKAGE_ITEMS, buildClientPackage } from './team.js';
-import { BAND_NAMES, dashboardRows, summarizeDashboard, filterRows, followUpItems, followUpSummary, dashboardAlerts } from './dashboard.js';
+import { BAND_NAMES, dashboardRows, summarizeDashboard, filterRows, followUpItems, followUpSummary, dashboardAlerts, isVirtualSchool } from './dashboard.js';
 import { generatePortalToken, hashPortalToken, portalUrl, parsePortalToken, buildPortalModel, renderPortalHtml } from './portal.js';
 import { withAuthRetry, isSessionExpiring, SESSION_EXPIRED_MESSAGE } from './session.js';
 import { entryCount as syncEntryCount, richestLocal, planUpload, syncStateAfter } from './syncState.js';
@@ -122,7 +122,10 @@ async function fetchRemote() {
     for (const e of rows) entries[e.indicator_code] = { level: e.level ?? undefined, evidence: e.evidence || '', judgment: e.judgment || '', dangerGate: e.danger_gate };
     withEntries.push({ id: a.id, schoolId: a.school_id, date: (a.created_at || '').slice(0, 10), entries, declaration: a.assessor_declaration ? { confirmed: Boolean(a.assessor_declaration.confirmed), knownRisk: Boolean(a.assessor_declaration.knownRisk), note: a.assessor_declaration.note || '', at: a.assessor_declaration.at || '' } : undefined });
   }
-  return { schools: schools.map((x) => ({ id: x.id, name: x.name, city: x.city, students: x.students })), assessments: withEntries };
+  // isVirtual stays undefined when the is_virtual column does not exist
+  // yet (migration pending), so a locally set flag can be preserved
+  // across sync instead of being silently reset to real.
+  return { schools: schools.map((x) => ({ id: x.id, name: x.name, city: x.city, students: x.students, isVirtual: x.is_virtual === undefined ? undefined : Boolean(x.is_virtual) })), assessments: withEntries };
 }
 function localSnapshot() {
   return richestLocal(
@@ -140,8 +143,24 @@ async function uploadLocal() {
   const plan = planUpload(local, remote);
   const schoolMap = { ...plan.schoolMap };
   for (const s of plan.schoolsToCreate) {
-    const row = await dbCall((t) => db.createSchool(t, { id: s.id, name: s.name, city: s.city || null, students: s.students ? Number(s.students) : null }));
+    const base = { id: s.id, name: s.name, city: s.city || null, students: s.students ? Number(s.students) : null };
+    let row;
+    try { row = await dbCall((t) => db.createSchool(t, { ...base, is_virtual: Boolean(s.isVirtual) })); }
+    catch (err) {
+      if (!/is_virtual/.test(err.message)) throw err;
+      row = await dbCall((t) => db.createSchool(t, base));
+    }
     schoolMap[s.id] = row.id;
+  }
+  // A locally renamed/reflagged school matched by id must persist its
+  // edit in the database too, not just its entries.
+  for (const s of local.schools) {
+    const remoteSchool = remote.schools.find((r) => r.id === s.id);
+    if (!remoteSchool) continue;
+    const patch = {};
+    if (s.name && s.name !== remoteSchool.name) patch.name = s.name;
+    if (remoteSchool.isVirtual !== undefined && Boolean(s.isVirtual) !== remoteSchool.isVirtual) patch.is_virtual = Boolean(s.isVirtual);
+    if (Object.keys(patch).length) await dbCall((t) => db.updateSchool(t, s.id, patch));
   }
   const assessmentMap = {};
   for (const a of local.assessments) {
@@ -192,7 +211,8 @@ async function syncFromDb() {
     // Keep a locally saved assessor declaration the database copy does
     // not carry yet (before the declaration migration is applied).
     const localDecl = Object.fromEntries(local.assessments.filter((x) => x.declaration).map((x) => [x.id, x.declaration]));
-    store.set('schools', remote.schools);
+    const localVirtual = Object.fromEntries(local.schools.filter((x) => x.isVirtual).map((x) => [x.id, true]));
+    store.set('schools', remote.schools.map((x) => x.isVirtual === undefined && localVirtual[x.id] ? { ...x, isVirtual: true } : x));
     store.set('assessments', remote.assessments.map((x) => x.declaration || !localDecl[x.id] ? x : { ...x, declaration: localDecl[x.id] }));
   }
 }
@@ -470,9 +490,17 @@ function renderHome() {
     <div><label>اسم المدرسة</label><input name="name" required></div>
     <div><label>المدينة</label><input name="city"></div>
     <div><label>عدد الطلاب</label><input name="students" type="number" min="0"></div>
+    ${isOwner(me()) ? '<div><label><input type="checkbox" name="isVirtual" style="width:auto"> افتراضي تجريبي (يُستبعد من أرقام المدارس الحقيقية)</label></div>' : ''}
   </div><button>إضافة مؤسسة</button></form></section>
-  ${schools.map((s) => `<section class="card"><h2>${esc(s.name)}</h2>
+  ${schools.map((s) => `<section class="card"><h2>${esc(s.name)}${isVirtualSchool(s) ? ' <span class="tag-virtual">افتراضي تجريبي</span>' : ''}</h2>
     <p class="muted">${esc(s.city || '')} ${s.students ? '· ' + esc(s.students) + ' طالب' : ''}</p>
+    ${isOwner(me()) ? `<details class="noprint"><summary>تعديل بيانات المؤسسة</summary>
+      <form class="schoolEdit" data-school="${s.id}"><div class="grid">
+        <div><label>اسم المدرسة</label><input name="name" required value="${esc(s.name)}"></div>
+        <div><label>المدينة</label><input name="city" value="${esc(s.city || '')}"></div>
+        <div><label>عدد الطلاب</label><input name="students" type="number" min="0" value="${esc(s.students ?? '')}"></div>
+        <div><label><input type="checkbox" name="isVirtual" style="width:auto" ${isVirtualSchool(s) ? 'checked' : ''}> افتراضي تجريبي (يُستبعد من أرقام المدارس الحقيقية ويظهر وسمه في التقرير والشهادة)</label></div>
+      </div><button>حفظ التعديل في القاعدة</button> <span class="schoolEditState"></span></form></details>` : ''}
     <button data-new="${s.id}">بدء تقييم تميز جديد</button>
     ${assessments.filter((a) => a.schoolId === s.id).map((a) => {
       const r = scoreAssessment(INDICATORS, a.entries, { declaration: a.declaration });
@@ -499,16 +527,53 @@ function renderHome() {
   };
   $('#school').onsubmit = async (e) => {
     e.preventDefault(); const f = new FormData(e.target);
-    let school = { id: crypto.randomUUID(), name: f.get('name'), city: f.get('city'), students: f.get('students') || null };
+    let school = { id: crypto.randomUUID(), name: f.get('name'), city: f.get('city'), students: f.get('students') || null, isVirtual: Boolean(f.get('isVirtual')) };
     if (isConfigured() && user?.token) {
+      const base = { id: school.id, name: school.name, city: school.city, students: school.students ? Number(school.students) : null };
       try {
-        const row = await dbCall((t) => db.createSchool(t, { id: school.id, name: school.name, city: school.city, students: school.students ? Number(school.students) : null }));
-        school = { id: row.id, name: row.name, city: row.city, students: row.students };
+        let row;
+        try { row = await dbCall((t) => db.createSchool(t, { ...base, is_virtual: school.isVirtual })); }
+        catch (err) {
+          if (!/is_virtual/.test(err.message)) throw err;
+          row = await dbCall((t) => db.createSchool(t, base));
+        }
+        school = { id: row.id, name: row.name, city: row.city, students: row.students, isVirtual: row.is_virtual === undefined ? school.isVirtual : Boolean(row.is_virtual) };
       } catch (err) { setSyncStatus(syncStateAfter({ ok: false, error: err })); pendingPlan = null; }
     }
     allSchools.push(school);
     store.set('schools', allSchools); audit('إنشاء مؤسسة', school.name); render();
   };
+  document.querySelectorAll('.schoolEdit').forEach((form) => form.onsubmit = async (e) => {
+    e.preventDefault();
+    const state = form.querySelector('.schoolEditState');
+    const f = new FormData(form);
+    const target = allSchools.find((x) => x.id === form.dataset.school);
+    if (!target) return;
+    const patch = { name: String(f.get('name') || '').trim(), city: f.get('city') || null, students: f.get('students') ? Number(f.get('students')) : null, is_virtual: Boolean(f.get('isVirtual')) };
+    if (!patch.name) { state.textContent = 'اسم المدرسة مطلوب.'; return; }
+    state.textContent = 'جارٍ الحفظ في القاعدة…';
+    let flagPending = false;
+    if (isConfigured() && user?.token) {
+      try {
+        let row;
+        try { row = await dbCall((t) => db.updateSchool(t, target.id, patch)); }
+        catch (err) {
+          if (!/is_virtual/.test(err.message)) throw err;
+          // Name/city/students persist now; only the flag waits for the
+          // is_virtual migration, kept locally and said plainly.
+          const { is_virtual, ...rest } = patch;
+          row = await dbCall((t) => db.updateSchool(t, target.id, rest));
+          flagPending = true;
+        }
+        if (row.name !== patch.name) throw new Error('لم يثبت الاسم الجديد في القاعدة؛ أعد المحاولة.');
+      } catch (err) { state.textContent = 'تعذر الحفظ في القاعدة: ' + err.message + ' — لم يتغير شيء.'; return; }
+    }
+    target.name = patch.name; target.city = patch.city; target.students = patch.students; target.isVirtual = patch.is_virtual;
+    store.set('schools', allSchools);
+    audit('تعديل بيانات مؤسسة', `${patch.name}${patch.is_virtual ? ' — افتراضي تجريبي' : ''}`);
+    if (flagPending) { state.textContent = 'حُفظ الاسم في القاعدة؛ علم «افتراضي تجريبي» محفوظ في هذا المتصفح فقط حتى تطبيق ترحيل is_virtual في Supabase.'; return; }
+    render();
+  });
   document.querySelectorAll('[data-new]').forEach((b) => b.onclick = async () => {
     let a = { id: crypto.randomUUID(), schoolId: b.dataset.new, date: new Date().toISOString().slice(0, 10), entries: {} };
     if (isConfigured() && user?.token) {
