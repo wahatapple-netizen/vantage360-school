@@ -115,7 +115,8 @@ export function buildReportModel({ school, assessment, indicators, domains, resu
   const byScore = [...scored].sort((a, b) => b.score - a.score);
   const priorities = rankedPriorities(indicators, entries, 15);
   const next = nextBand(result.overall);
-  const isVirtual = /افتراضي|تجريبي/.test(school?.name || '')
+  const isVirtual = school?.isVirtual === true || school?.is_virtual === true
+    || /افتراضي|تجريبي/.test(school?.name || '')
     || indicators.some((i) => /افتراضي|تجريبي/.test(entries[i.c]?.evidence || ''));
   const weakest = byScore[byScore.length - 1];
   // Fastest route is derived from the ranked priorities themselves: the

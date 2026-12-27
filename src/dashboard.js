@@ -8,7 +8,11 @@ import { followUpStatus } from './portal.js';
 
 export const BAND_NAMES = ['ناشئ', 'ممارس', 'متقن', 'التميز', 'المدرسة الرائدة'];
 
-export const isVirtualSchool = (school) => /افتراضي|تجريبي/.test(school?.name || '');
+// Explicit owner-set flag governs; the name pattern is only a legacy
+// fallback for demo schools created before the flag existed.
+export const isVirtualSchool = (school) =>
+  school?.isVirtual === true || school?.is_virtual === true
+  || /افتراضي|تجريبي/.test(school?.name || '');
 
 // One plain state per assessment, in the order work actually flows:
 // rate everything, document everything, confirm safety, then issue.

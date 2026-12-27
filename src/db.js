@@ -133,6 +133,15 @@ export async function acceptAgreement(token, name, title) {
 export const db = {
   listSchools: (token) => rest('schools?select=*&order=created_at', { token }),
   createSchool: (token, school) => rest('schools', { method: 'POST', token, body: school, prefer: 'return=representation' }).then((r) => r?.[0] || school),
+  // Institution edit (name/city/students/is_virtual). return=representation
+  // so the caller verifies the row actually changed: an empty array means
+  // RLS matched no row and nothing persisted — never report success then.
+  updateSchool: (token, id, patch) => rest(`schools?id=eq.${id}`, {
+    method: 'PATCH', token, body: patch, prefer: 'return=representation',
+  }).then((r) => {
+    if (!r?.[0]) throw new Error('لم يُحدَّث أي صف في القاعدة؛ تحقق من صلاحيتك على هذه المؤسسة.');
+    return r[0];
+  }),
   listAssessments: (token) => rest('assessments?select=*&order=created_at', { token }),
   createAssessment: (token, a) => rest('assessments', { method: 'POST', token, body: a, prefer: 'return=representation' }).then((r) => r?.[0] || a),
   // Assessor pre-issue declaration; needs migration
