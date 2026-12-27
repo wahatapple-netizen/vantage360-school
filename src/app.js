@@ -302,7 +302,7 @@ function renderAssessment(id) {
     ${(() => { const noLevel = INDICATORS.filter((i) => !a.entries[i.c]?.level); const noEv = INDICATORS.filter((i) => a.entries[i.c]?.level && !(a.entries[i.c].evidence?.trim() && a.entries[i.c].judgment?.trim())); return `<p>غير مقيّم: <strong>${noLevel.length}</strong> · مقيّم بلا دليل/حكم مكتمل: <strong>${noEv.length}</strong></p><p class="muted">الحكم والمبرر والدليل شرط إصدار التقرير النهائي، لا شرط حفظ كل خطوة؛ قيّم بسرعة الآن وأكمل التوثيق لاحقاً.</p><div class="progress"><i style="width:${r.completeness}%"></i></div>${noEv.length ? '<p><button id="bulkOpen">توثيق النواقص بقوالب</button></p>' : ''}`; })()}
   </section>
   <div id="bulkBox" class="noprint"></div>
-  ${DOMAINS.map((d) => `<section class="card" id="dom-${d.code}"><h2>${esc(d.name)} (${d.weight}%)</h2>
+  ${DOMAINS.map((d) => `<section class="card noprint" id="dom-${d.code}"><h2>${esc(d.name)} (${d.weight}%)</h2>
     ${INDICATORS.filter((i) => i.domain === d.code).map((i) => {
       const e = a.entries[i.c] || {};
       const incomplete = e.level && !(e.evidence?.trim() && e.judgment?.trim());

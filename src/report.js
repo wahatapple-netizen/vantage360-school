@@ -117,25 +117,49 @@ export function buildReportModel({ school, assessment, indicators, domains, resu
   const isVirtual = /افتراضي|تجريبي/.test(school?.name || '')
     || indicators.some((i) => /افتراضي|تجريبي/.test(entries[i.c]?.evidence || ''));
   const weakest = byScore[byScore.length - 1];
+  // Fastest route is derived from the ranked priorities themselves: the
+  // domain carrying the largest expected gain in the priorities table.
+  const gainByDomain = {};
+  for (const pr of priorities) {
+    gainByDomain[pr.domain] ??= { name: pr.domainName, weight: pr.weight, gain: 0, count: 0 };
+    gainByDomain[pr.domain].gain += pr.gain;
+    gainByDomain[pr.domain].count += 1;
+  }
+  const fastest = Object.values(gainByDomain).sort((a, b) => b.gain - a.gain)[0] || null;
+  const gapMessage = !weakest ? ''
+    : fastest && fastest.name === weakest.name
+      ? `الفجوة الأوضح في ${weakest.name} (${weakest.score}، وزن ${weakest.weight}%)، وهو أيضاً صاحب أعلى أثر متوقع في الأولويات (+${fmt(fastest.gain)} نقطة من ${fastest.count} أولويات)؛ تحسينه أسرع طريق لرفع النتيجة الكلية.`
+      : fastest
+        ? `الفجوة الأوضح في ${weakest.name} (${weakest.score}، وزن ${weakest.weight}%)، لكن أسرع طريق لرفع النتيجة الكلية هو ${fastest.name} (وزن ${fastest.weight}%) صاحب أعلى أثر متوقع في الأولويات (+${fmt(fastest.gain)} نقطة من ${fastest.count} أولويات)؛ فيُبدأ به ويُعالج ${weakest.name} ضمن خطته.`
+        : `الفجوة الأوضح في ${weakest.name} (${weakest.score}، وزن ${weakest.weight}%).`;
   const messages = byScore.length ? [
     `قوة قيادية في ${byScore[0].name} (${byScore[0].score}) و${byScore[1].name} (${byScore[1].score})؛ هذان المجالان يحملان النتيجة ويصلحان قاعدة للانطلاق.`,
-    `الفجوة الأوضح في ${weakest.name} (${weakest.score}، وزن ${weakest.weight}%)؛ تحسينه أسرع طريق لرفع النتيجة الكلية.`,
+    gapMessage,
     result.dangerGate
       ? 'بوابة خطر مخترقة: لا يُمنح مستوى تميز مرتفع قبل معالجة أسبابها، وتُنصح المدرسة من خارج هذه الخدمة بخدمة التحليل والإنقاذ.'
       : next
         ? `المسافة إلى «${next.next}» هي ${next.points} نقطة؛ الأولويات المرتبة بالأثر في هذا التقرير مصممة لسدّها بترتيب العائد.`
         : 'المدرسة في أعلى مستوى؛ الأولوية للاستدامة وتوثيق الأثر والقيادة المرجعية.',
   ] : [];
+  // Roadmap is derived from the full priorities list: every priority
+  // appears in its own horizon phase, gains sum exactly, and the
+  // cumulative expected score reconciles with the priorities table.
+  let cumulativeGain = 0;
   const roadmap = [
-    { phase: '90 يوماً — تثبيت ومعالجة عاجلة', items: priorities.filter((p) => p.horizon === '90 يوماً').slice(0, 6) },
-    { phase: 'فصل دراسي — بناء الأنظمة والممارسات', items: priorities.filter((p) => p.horizon === 'فصل دراسي').slice(0, 6) },
-    { phase: 'سنة دراسية — تعميق الأثر والاستدامة', items: priorities.filter((p) => p.horizon === 'سنة دراسية').slice(0, 6) },
-  ].map((r) => ({
-    ...r,
-    expectedGain: r.items.reduce((a, p) => a + p.gain, 0),
-  }));
+    { phase: '90 يوماً — تثبيت ومعالجة عاجلة', horizon: '90 يوماً' },
+    { phase: 'فصل دراسي — بناء الأنظمة والممارسات', horizon: 'فصل دراسي' },
+    { phase: 'سنة دراسية — تعميق الأثر والاستدامة', horizon: 'سنة دراسية' },
+  ].map((r) => {
+    const items = priorities.filter((p) => p.horizon === r.horizon);
+    const expectedGain = items.reduce((a, p) => a + p.gain, 0);
+    cumulativeGain += expectedGain;
+    return {
+      ...r, items, expectedGain, cumulativeGain,
+      expectedScore: result.overall === null ? null : result.overall + cumulativeGain,
+    };
+  });
   return {
-    school, assessment, result, readings, byScore, priorities, roadmap, messages,
+    school, assessment, result, readings, byScore, priorities, roadmap, messages, fastest, weakest,
     next, isVirtual,
     distribution: levelDistribution(indicators, entries),
     band: result.overall === null ? null : bandOf(result.overall),
@@ -242,7 +266,7 @@ export function renderReportHtml(model) {
     <h2 class="rpt-h">خارطة الطريق</h2>
     ${model.roadmap.map((r) => `<div class="rpt-phase"><h3>${esc(r.phase)}</h3>
       ${r.items.length ? `<ul>${r.items.map((p) => `<li><strong>${esc(p.name)}</strong> (${esc(p.domainName)}) — ${esc(p.owner)} · أثر متوقع +${fmt(p.gain)} نقطة</li>`).join('')}</ul>
-      <p class="rpt-note">الأثر التراكمي المتوقع لهذه المرحلة إن نُفذت أولوياتها: +${fmt(r.expectedGain)} نقطة على النتيجة الكلية.</p>`
+      <p class="rpt-note">أثر هذه المرحلة: +${fmt(r.expectedGain)} نقطة من ${r.items.length} أولوية؛ والأثر التراكمي حتى نهاية المرحلة +${fmt(r.cumulativeGain)} نقطة${r.expectedScore !== null ? ` لتصل النتيجة المتوقعة إلى ${fmt(r.expectedScore, 1)}` : ''}، وهو مجموع آثار أولويات الجدول في هذا الأفق وما قبله.</p>`
       : '<p>لا أولويات في هذا الأفق ضمن القائمة الحالية.</p>'}
     </div>`).join('')}
     <p>تُعاد إعادة تقييم المؤشرات المستهدفة بدليل جديد في نهاية كل مرحلة، ولا يُحتسب التحسن إلا بوصف المستوى التالي موثقاً بالدليل والحكم.</p>
@@ -270,9 +294,9 @@ export function renderAppendixHtml(model, indicators, entries) {
   }));
   return `<section class="rpt-page rpt-appendix rpt-appendix-indicators">
     <h2 class="rpt-h">ملحق المؤشرات والأدلة</h2>
-    ${byDomain.map(({ domain, items }) => `<h3 class="rpt-h3">${esc(domain.name)} — ${domain.score ?? '—'} (وزن ${domain.weight}%)</h3>
+    ${byDomain.map(({ domain, items }) => `<h3 class="rpt-h3 rpt-appendix-domain">${esc(domain.name)} — ${domain.score ?? '—'} (وزن ${domain.weight}%)</h3>
     <table class="rpt-table rpt-table-small"><thead><tr><th>الرمز</th><th>المؤشر</th><th>النوع</th><th>المستوى</th><th>الدليل (مختصر)</th><th>الحكم (مختصر)</th></tr></thead>
-    <tbody>${items.map((i) => { const e = entries[i.c] || {}; return `<tr><td>${i.c}</td><td>${esc(i.n)}</td><td>${esc(i.t)}</td><td>${e.level ?? '—'}</td><td>${esc(trunc(e.evidence || '—', 140))}</td><td>${esc(trunc(e.judgment || '—', 140))}</td></tr>`; }).join('')}</tbody></table>`).join('')}
+    <tbody>${items.map((i) => { const e = entries[i.c] || {}; return `<tr><td>${i.c}</td><td>${esc(i.n)}</td><td>${esc(i.t)}</td><td>${e.level ?? '—'}</td><td>${esc(trunc(e.evidence || '—', 80))}</td><td>${esc(trunc(e.judgment || '—', 80))}</td></tr>`; }).join('')}</tbody></table>`).join('')}
   </section>`;
 }
 
